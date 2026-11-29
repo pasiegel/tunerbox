@@ -208,12 +208,17 @@ async def _live(request, row, client, mode, audio, buf, name=""):
                         cleanup=lambda: sub.close(wait=False))
 
 
-async def _hls(row, client, mode, buf, gone="No signal"):
+async def _hls(row, client, mode, buf, gone="No signal", cc=0, timeshift=0):
+    # timeshift=<minutes> (richakev's fork; older servers ignore it and keep the short rolling playlist): a
+    # playlist that keeps that much of the channel (at most Setup's timeshift_minutes) to pause and rewind in
+    ts = hls.timeshift_minutes(timeshift) if timeshift > 0 else 0
     sid = await _started(lambda: hls.start(row["url"], client or None, mode or row.get("video_mode") or None,
-                                           buf, source_id=row.get("source_id")))
+                                           buf, source_id=row.get("source_id"), timeshift=ts))
     if not await hls.wait_ready(sid):
         raise HTTPException(502, gone)
-    return RedirectResponse(f"/api/hls/s/{sid}/index.m3u8", status_code=302)
+    # cc=1: a master playlist that declares the captions in the picture (CC1), for players that only show
+    # captions a playlist names (Roku). Without it, the media playlist as always.
+    return RedirectResponse(f"/api/hls/s/{sid}/{'master' if cc else 'index'}.m3u8", status_code=302)
 
 
 @app.get("/api/stream/{number}")
@@ -230,7 +235,8 @@ async def api_stream(request: Request, number: int, alt: int = 0, client: str = 
 
 
 @app.get("/api/hls/{number}")
-async def api_hls(number: int, alt: int = 0, client: str = "", mode: str = "", buf: int = -1):
+async def api_hls(number: int, alt: int = 0, client: str = "", mode: str = "", buf: int = -1, cc: int = 0,
+                  timeshift: int = 0):
     """Native-HLS players (iPad/iPhone Safari): start a session, then redirect to its playlist."""
     c = await anyio.to_thread.run_sync(guide.channel, number)
     if not c or not c["streams"]:
@@ -238,11 +244,24 @@ async def api_hls(number: int, alt: int = 0, client: str = "", mode: str = "", b
     rows = await anyio.to_thread.run_sync(guide.stream_rows, c["streams"])
     if alt >= len(rows):
         raise HTTPException(404, "No more alternates")
-    return await _hls(rows[alt], client, mode, buf)
+    return await _hls(rows[alt], client, mode, buf, cc=cc, timeshift=timeshift)
+
+
+@app.get("/api/timeshift")
+def api_timeshift(client: str = ""):
+    """Pausing and rewinding live TV (richakev's fork: a 404 tells a Roku the server can't). `minutes`: how far
+    back /api/hls/{n}?timeshift= and /api/feed/hls?timeshift= can keep (0: Setup has it off). With `client`,
+    also keeps that screen's live sessions going while it's paused, as a paused player asks for nothing."""
+    return {"minutes": hls.timeshift_minutes(), "kept": hls.keep_alive(client) if client else 0}
 
 
 @app.get("/api/hls/s/{sid}/{name}")
 def api_hls_file(sid: str, name: str):
+    if name == "master.m3u8":
+        text = hls.master(sid)
+        if text is None:
+            raise HTTPException(404)
+        return Response(text, media_type="application/vnd.apple.mpegurl", headers={"Cache-Control": "no-cache"})
     p = hls.file(sid, name)
     if not p:
         raise HTTPException(404)
@@ -268,9 +287,9 @@ async def api_feed_stream(request: Request, key: str, client: str = "", mode: st
 
 
 @app.get("/api/feed/hls")
-async def api_feed_hls(key: str, client: str = "", mode: str = "", buf: int = -1):
+async def api_feed_hls(key: str, client: str = "", mode: str = "", buf: int = -1, cc: int = 0, timeshift: int = 0):
     r = await anyio.to_thread.run_sync(_feed_row, key)
-    return await _hls(r, client, mode, buf, "Not live")
+    return await _hls(r, client, mode, buf, "Not live", cc=cc, timeshift=timeshift)
 
 
 @app.get("/api/busy")
@@ -626,7 +645,7 @@ def api_extras_bulk(group: str = Body(...), enabled: bool = Body(...)):
 # ------------------------------------------------------------------ sources
 @app.get("/api/sources")
 def api_sources():
-    out = db.rows("SELECT * FROM sources ORDER BY id")
+    out = db.rows(f"SELECT * FROM sources ORDER BY {sources.ORDER}")
     for s in out:
         s["password"] = "••••" if s["password"] else ""
         s["count"] = db.one("SELECT count(*) n FROM streams WHERE source_id=?", (s["id"],))["n"]
@@ -705,6 +724,17 @@ def api_import_sources(request: Request, data: dict = Body(...)):
     if r["added"] or r["updated"]:
         r["job"] = "scan" if jobs.scan(queue=True) else ""        # read the new / changed playlists
     return r
+
+
+@app.put("/api/sources/order")
+def api_source_order(data: dict = Body(...)):
+    """Setup › Playlists ↑/↓: the playlists in priority order ({"ids": [...]}, every playlist, first first).
+    When playlists carry an equally good feed for a channel, the first playlist's is used, so match again."""
+    ids = data.get("ids") if isinstance(data, dict) else None
+    if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids) or not sources.set_order(ids):
+        raise HTTPException(400, "Send every playlist's id, in the order wanted")
+    guide.invalidate()
+    return {"ok": True, "job": "match" if jobs.rematch(queue=True) else ""}
 
 
 @app.get("/api/hdhomerun/discover")
@@ -1143,7 +1173,7 @@ def api_overview():
     """Setup › Overview: is everything working? One request for the health cards."""
     maps = db.rows("SELECT mode, score, reason, stream_key FROM mappings")
     weak = sum(1 for m in maps if m["stream_key"] and m["mode"] == "auto" and (m["score"] < 92 or "network" in (m["reason"] or "").lower()))
-    srcs = db.rows("SELECT id, name, type, enabled, status, updated_at FROM sources ORDER BY id")
+    srcs = db.rows(f"SELECT id, name, type, enabled, status, updated_at FROM sources ORDER BY {sources.ORDER}")
     for s in srcs:
         s["count"] = db.one("SELECT count(*) n FROM streams WHERE source_id=?", (s["id"],))["n"]
     gn = config.get("gracenote") or {}

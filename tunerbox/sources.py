@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse, urlsplit, urlunsplit
 import httpx
 
 from . import config, db
+from .timing import SLOW, Steps
 from .text import norm
 
 log = logging.getLogger("tunerbox.sources")
@@ -79,16 +80,32 @@ def xtream_from_get_url(url: str):
     return None
 
 
+def _size(size, r):
+    """'77.0 MB (gzip, 14.2 MB sent, HTTP/1.1)' for a log line: the list's size, what came over the network when
+    the provider compressed it (num_bytes_downloaded counts the bytes before they're unzipped), and how."""
+    enc = r.headers.get("content-encoding")
+    sent = f", {r.num_bytes_downloaded / 1e6:.1f} MB sent" if enc and enc != "identity" else ""
+    return f"{size / 1e6:.1f} MB ({enc or 'uncompressed'}{sent}, {r.http_version})"
+
+
 def fetch_m3u(src):
     loc = src["url"].strip()
+    steps = Steps()
     if re.match(r"^https?://", loc, re.I):
         with client(120) as c:
             r = c.get(loc)
             r.raise_for_status()
+            size = len(r.content)
+            steps.lap(f"download {_size(size, r)}")
             text = r.content.decode("utf-8", "replace")
     else:
         text = Path(loc).read_text(encoding="utf-8", errors="replace")
+        size = len(text)
+        steps.lap(f"reading the file {size / 1e6:.1f} MB")
     header, entries = parse_m3u(text)
+    steps.lap(f"reading {len(entries)} entries")
+    if steps.total() >= SLOW:
+        log.info("Playlist %s: %s", src["name"], steps)
     from . import catchup
     out = []
     for e in entries:
@@ -120,10 +137,20 @@ def xtream_api(src, action=None, timeout=120, **params):
     if action:
         p["action"] = action
     p.update(params)
+    steps = Steps()
     with client(timeout) as c:
-        r = c.get(f"{xtream_base(src)}/player_api.php", params=p)
-        r.raise_for_status()
-        return r.json()
+        with c.stream("GET", f"{xtream_base(src)}/player_api.php", params=p) as r:
+            steps.lap("provider answered")     # connecting, plus the provider putting the list together
+            r.raise_for_status()
+            body = r.read()
+        steps.lap(f"download {_size(len(body), r)}")
+        data = r.json()
+    steps.lap("reading the JSON")
+    if steps.total() >= SLOW:
+        # the big lists take a while: which part did tells a slow provider, a slow connection and a slow
+        # machine apart
+        log.info("Xtream %s from %s: %s", action or "login", src["name"], steps)
+    return data
 
 
 ACCOUNT_TTL = 12 * 3600         # Setup re-reads an Xtream account's expiry when it's older than this
@@ -462,6 +489,7 @@ def hdhr_moved(source_id, now=None):
 
 # ---------------------------------------------------------------- refresh
 def refresh_source(src):
+    steps = Steps()
     try:
         if src["type"] == "xtream":
             items, epg = fetch_xtream(src)
@@ -469,12 +497,16 @@ def refresh_source(src):
             items, epg = fetch_hdhomerun(src)
         else:
             items, epg = fetch_m3u(src)
+            steps.lap(f"fetching {len(items)} entries")
             from . import vod
             items = vod.take_m3u(src, items)        # video files are On Demand titles, not channels
+            steps.lap("On Demand files")
     except Exception as e:  # noqa: BLE001
         log.exception("Source %s failed", src["name"])
         db.run("UPDATE sources SET status=? WHERE id=?", (f"error: {e}", src["id"]))
         return 0
+    if src["type"] in ("xtream", "hdhomerun"):
+        steps.lap(f"fetching {len(items)} entries")
 
     rx = exclude_regex(src)
     hidden = hidden_groups(src)
@@ -486,6 +518,7 @@ def refresh_source(src):
     kept = [it for it in items if not left_out(it, hidden, rx)]
     keys = stream_keys(src, kept)
     seen = set(keys)
+    steps.lap("sorting")
     with db.conn() as c:
         c.execute("DELETE FROM source_groups WHERE source_id=?", (src["id"],))
         c.executemany("INSERT INTO source_groups(source_id, grp, count) VALUES (?,?,?)",
@@ -503,7 +536,8 @@ def refresh_source(src):
         c.execute("DELETE FROM streams WHERE source_id=? AND seen_at<?", (src["id"], now))
         c.execute("UPDATE sources SET status=?, epg_url=?, updated_at=? WHERE id=?",
                   (f"ok: {len(seen)} channels", epg or "", now, src["id"]))
-    log.info("Source %s: %d channels", src["name"], len(seen))
+    steps.lap("saving")
+    log.info("Source %s: %d channels in %s", src["name"], len(seen), steps)
     return len(seen)
 
 
@@ -619,6 +653,26 @@ def set_hidden_groups(source_id, names):
     return {"hidden": len(new), "newly_hidden": len(dropped), "shown_again": len(old - new)}
 
 
+# Playlists in priority order: Setup › Playlists lists them this way, and when two playlists carry an equally
+# good feed for a channel the first one is used. Priority 0 (every playlist before they were ever reordered)
+# falls back to the order they were added.
+ORDER = "priority, id"
+
+
+def next_priority():
+    return (db.one("SELECT max(priority) p FROM sources")["p"] or 0) + 1
+
+
+def set_order(ids):
+    """Save the playlist order (every playlist id, first first). False if the list isn't exactly the playlists."""
+    have = [r["id"] for r in db.rows(f"SELECT id FROM sources ORDER BY {ORDER}")]
+    if sorted(ids) != sorted(have):
+        return False
+    with db.conn() as c:
+        c.executemany("UPDATE sources SET priority=? WHERE id=?", [(i + 1, sid) for i, sid in enumerate(ids)])
+    return True
+
+
 def add_source(name, type_, url, username="", password="", exclude_groups="", xtream_format="ts", video_mode=None):
     if type_ == "m3u":
         xt = xtream_from_get_url(url)
@@ -631,9 +685,11 @@ def add_source(name, type_, url, username="", password="", exclude_groups="", xt
         name = name or d.get("FriendlyName") or "HDHomeRun"
         # antenna TV is MPEG-2, which browsers can't play: re-encode to H.264 unless told otherwise
         video_mode = video_mode or "h264"
-    return db.run("""INSERT INTO sources(name, type, url, username, password, exclude_groups, xtream_format, video_mode)
-                     VALUES (?,?,?,?,?,?,?,?)""",
-                  (name or url, type_, url, username, password, exclude_groups, xtream_format, video_mode or ""))
+    return db.run("""INSERT INTO sources(name, type, url, username, password, exclude_groups, xtream_format, video_mode,
+                                         priority)
+                     VALUES (?,?,?,?,?,?,?,?,?)""",
+                  (name or url, type_, url, username, password, exclude_groups, xtream_format, video_mode or "",
+                   next_priority()))
 
 
 # ---------------------------------------------------------------- backup / move to another PC
@@ -645,7 +701,7 @@ def export_sources():
     """Every playlist with its settings (logins included), for Setup > Playlists > Export."""
     from . import __version__
     out = []
-    for s in db.rows("SELECT * FROM sources ORDER BY id"):
+    for s in db.rows(f"SELECT * FROM sources ORDER BY {ORDER}"):
         out.append({"name": s["name"], "type": s["type"], "url": s["url"], "username": s["username"] or "",
                     "password": s["password"] or "", "enabled": bool(s["enabled"]),
                     "exclude_groups": s["exclude_groups"] or "", "hidden_groups": sorted(hidden_groups(s)),
@@ -711,6 +767,7 @@ def import_sources(data):
                    (*[row[k] for k in cols], cur["id"]))
             updated += 1
         else:
+            row["priority"] = next_priority()         # in the file's order, after the playlists already here
             cols = list(row)
             db.run(f"INSERT INTO sources({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                    tuple(row[k] for k in cols))
@@ -720,4 +777,4 @@ def import_sources(data):
 
 
 def enabled_sources():
-    return db.rows("SELECT * FROM sources WHERE enabled=1 ORDER BY id")
+    return db.rows(f"SELECT * FROM sources WHERE enabled=1 ORDER BY {ORDER}")
