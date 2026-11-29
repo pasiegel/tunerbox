@@ -733,3 +733,13 @@ def test_the_old_copys_last_data_is_dropped_after_a_move(fake):
     time.sleep(0.3)
     assert not t.ended and _read(tv1, 20000)
     tv1.close()
+
+
+def test_start_is_timed_once_in_the_log(fake, caplog):
+    # the "Tuner up" line, for comparing Setup's fast_start on and off: logged at the first keyframe, once
+    caplog.set_level("INFO", logger="tunerbox.tuner")
+    a = tuner.join("fake:1000:0.05:0", "copy", name="tv1")
+    _read(a, 60000)
+    ups = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Tuner up")]
+    assert len(ups) == 1 and "first keyframe" in ups[0] and "fast start off" in ups[0]
+    a.close()
