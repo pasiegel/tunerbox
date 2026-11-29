@@ -41,7 +41,11 @@ SPORTS_CHANNEL = re.compile(
 SPORT_TITLE = re.compile(
     r"\b(wwe|aew|all elite wrestling|nxt|smackdown|monday night raw|wwe raw|tna|ring of honor|roh wrestling|njpw|"
     r"new japan pro.?wrestling|lucha libre|nwa powerrr?|wrestling|ufc|bellator|pfl|bkfc|kickboxing|"
-    r"boxing|premier boxing champions|top rank|pbr|professional bull riders|bull riding|rodeo|monster jam)\b", re.I)
+    r"boxing|premier boxing champions|top rank|pbr|professional bull riders|bull riding|rodeo|monster jam|"
+    # more promotions (wrestling, MMA, kickboxing): full names, or short ones nothing else uses
+    r"bare knuckle|gcw|game changer wrestling|mlw|cmll|lucha libre aaa|aaa lucha libre|house of hardcore|"
+    r"czw|aiw|stardom|one friday fights|one fight night|cage warriors|invicta fc|"   # not "ONE Championship Weekly"
+    r"glory \d+|glory rivals|glory kickboxing|k-1|oktagon|ksw|jungle fight|boxeo)\b", re.I)
 # ...unless it's a show about the sport, not the sport: recaps, countdowns, documentaries, movies
 NOT_SPORT_TITLE = re.compile(
     r"\b(countdown|preview|recap|rewind|classics?|unleashed|highlights|best of|greatest|legends|top \d+|"
@@ -70,20 +74,23 @@ COUNTRY_PREFIX = re.compile(r"^\W*([A-Za-z]{2,3})\s*[|:]")
 # Which sport a guide listing is. The guide category is often just "Sports", so the title decides.
 # First match wins: soccer comes before football so "Premier League Football" counts as soccer.
 SPORT_TYPES = [(name, re.compile(rx, re.I)) for name, rx in [
-    ("Soccer", r"\b(soccer|f[uú]tbol|mls|nwsl|premier league|epl|la ?liga|liga mx|serie a|bundesliga|ligue 1|uefa|"
+    ("Soccer", r"\b(soccer|f[uú]tbol|futebol|efl|mls|nwsl|premier league|epl|la ?liga|liga mx|serie a|bundesliga|ligue 1|uefa|"
                r"champions league|europa league|fifa|world cup|copa|concacaf|fa cup|carabao)\b"),
     ("Football", r"\b(nfl|ncaaf|cfb|xfl|ufl|cfl|football|super bowl|bowl game)\b"),
-    ("Basketball", r"\b(nba|wnba|ncaab|cbb|basketball|march madness|final four)\b"),
-    ("Baseball", r"\b(mlb|baseball|world series)\b"),
+    ("Basketball", r"\b(nba|wnba|ncaab|cbb|basketball|baloncesto|march madness|final four)\b"),
+    ("Baseball", r"\b(mlb|baseball|b[eé]isbol|world series)\b"),
     ("Softball", r"\bsoftball\b"),
     ("Hockey", r"\b(nhl|hockey|stanley cup)\b"),
     ("Golf", r"\b(golf|pga|lpga|liv golf|masters tournament|ryder cup)\b"),
     ("Tennis", r"\b(tennis|atp|wta|wimbledon|us open tennis)\b"),
     ("Motorsports", r"\b(nascar|f1|formula 1|formula one|indycar|motogp|imsa|motocross|supercross|"
                     r"auto racing|motorsports?|grand prix|drag racing)\b"),
-    ("MMA", r"\b(ufc|mma|mixed martial arts|martial arts|bellator|pfl|bkfc|bare knuckle|kickboxing)\b"),
-    ("Boxing", r"\bboxing\b"),
-    ("Wrestling", r"\b(wrestling|wwe|aew|raw|smackdown|nxt|tna|ring of honor|njpw|lucha libre)\b"),
+    ("MMA", r"\b(ufc|mma|mixed martial arts|martial arts|bellator|pfl|bkfc|bare knuckle|kickboxing|grappling|"
+            r"one championship|one friday fights|one fight night|cage warriors|invicta fc|glory \d+|glory rivals|"
+            r"glory kickboxing|k-1|oktagon|ksw|jungle fight)\b"),
+    ("Boxing", r"\b(boxing|boxeo)\b"),
+    ("Wrestling", r"\b(wrestling|wwe|aew|raw|smackdown|nxt|tna|ring of honor|njpw|lucha libre|gcw|mlw|cmll|"
+                  r"aaa lucha libre|house of hardcore|czw|aiw|stardom|nwa powerrr?)\b"),
     ("Volleyball", r"\bvolleyball\b"),
     ("Lacrosse", r"\blacrosse\b"),
     ("Rugby", r"\brugby\b"),
@@ -106,8 +113,20 @@ _GENERIC_SPORT = re.compile(r"^(sports?|sports? events?|sporting events?|multi-s
                             r"extreme sports|sports? non-event|sports talk)$", re.I)
 
 
+# FloSports names its feeds "flowrestling: ...", "flohoops: ...": the sport is glued to "flo", so no word matches
+FLO = {"wrestling": "Wrestling", "hockey": "Hockey", "hoops": "Basketball", "grappling": "MMA", "rugby": "Rugby",
+       "track": "Track & Field", "racing": "Motorsports", "swimming": "Swimming", "bikes": "Cycling",
+       "cycling": "Cycling", "football": "Football", "volleyball": "Volleyball", "softball": "Softball",
+       "baseball": "Baseball", "lacrosse": "Lacrosse", "bowling": "Bowling", "gymnastics": "Gymnastics",
+       "soccer": "Soccer"}
+_FLO = re.compile(r"^\W*flo(" + "|".join(FLO) + r")\s*:", re.I)
+
+
 def sport_type(p):
     """'Basketball', 'Football'... for a guide listing, or '' when it can't tell."""
+    m = _FLO.match(p.get("title") or "")
+    if m:
+        return FLO[m.group(1).lower()]
     cats = [c.strip() for c in [p.get("category") or ""] + (p.get("genres") or "").split("|")]
     cats = " | ".join(c for c in cats if c and not _GENERIC_SPORT.match(c))
     # title first: UK-style guides file soccer under "Football"
