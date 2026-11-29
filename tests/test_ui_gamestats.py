@@ -348,3 +348,33 @@ def test_phone_panel_is_only_as_tall_as_the_tab(phone):
     tall = phone.evaluate("() => document.getElementById('gstats').getBoundingClientRect().height")
     assert short < tall
     assert short < phone.screen[1] * 0.4
+
+
+FIGHT = {"id": "tsdb:1", "promotion": "AEW", "sport": "Wrestling", "name": "Collision #172 Thanksgiving Special Edition",
+         "day": "2026-11-26", "start": None, "venue": "Simmons Bank Arena", "place": "North Little Rock, Arkansas, United States",
+         "poster": "", "source": "TheSportsDB",
+         "card": [{"type": "AEW World Trios Title Match", "who": "The Dangerous New Level (Austin Creed, Kofi & Swerve Strickland) (c) vs. Don Callis Family (Hechicero, Josh Alexander & Rocky Romero)"},
+                  {"type": "Tag Team Match", "who": "Sisters Of Sin vs. Anna Ray & Nixi XS"}],
+         "results": [{"type": "Tag Team Match", "who": "Sisters Of Sin defeat Anna Ray & Nixi XS"}]}
+
+
+@pytest.mark.parametrize("place", PLACES, ids=[p[0] for p in PLACES])
+def test_a_wrestling_card_fits(page, place):
+    """No scoreboard game, a TheSportsDB show: its card, then its results (once it's over)."""
+    _, pos, size = place
+    page.evaluate("(f) => { window.__gs.GS.fight = f; }", FIGHT)
+    try:
+        problems = {}
+        for tab in (0, 1):
+            page.evaluate(SETUP, [None, [], pos, size, tab])
+            label = page.evaluate("() => document.querySelector('#gs-tabs .tab.sel').textContent")
+            if bad := page.evaluate(CHECK):
+                problems[label] = bad
+        assert page.evaluate("() => [...document.querySelectorAll('#gs-tabs .tab')].map((t) => t.textContent)") == ["Card", "Results"]
+        assert "Sisters Of Sin defeat" in page.text_content("#gs-body")
+        page.evaluate(SETUP, [None, [], pos, size, 0])
+        assert "Simmons Bank Arena" in page.text_content("#gs-teams") and page.text_content("#gs-league") == "AEW"
+        assert "Trios Title" in page.text_content("#gs-body") and "defeat" not in page.text_content("#gs-body")
+        assert not problems, json.dumps(problems, indent=1)
+    finally:
+        page.evaluate("() => { window.__gs.GS.fight = null; }")

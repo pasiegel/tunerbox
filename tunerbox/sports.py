@@ -17,7 +17,7 @@ import time
 
 from rapidfuzz import fuzz, process
 
-from . import config, db, epg, guide, probe, scoreboard
+from . import config, db, epg, fightdb, guide, probe, scoreboard
 from .text import is_foreign, norm
 
 log = logging.getLogger("tunerbox.sports")
@@ -369,6 +369,67 @@ def _game_items(evs, taken, now, finder):
     return out
 
 
+_fc_cache = {"key": None, "feeds": {}}
+
+
+def _fight_feeds(now):
+    """{TheSportsDB show id: [event feeds named for it]}, worked out once a minute (the feeds are many)."""
+    key = (id(_base()), now // 60, fightdb._cache["t"])
+    if _fc_cache["key"] != key:
+        out = {}
+        for r in _event_rows():
+            name = r["name"] or ""
+            if (HEADER.search(name) or ENDED.match(name) or not group_kind(r["grp"], name)
+                    or not in_region(r["grp"]) or not fightdb.promotion_of(name)):
+                continue
+            ev = fightdb.for_feed(name, now)
+            if ev:
+                out.setdefault(ev["id"], []).append(_feed_out(r))
+        _fc_cache.update(key=key, feeds=out)
+    return _fc_cache["feeds"]
+
+
+def _fight_cards(progs, now):
+    """Wrestling and fight shows from TheSportsDB (fightdb.py), added to what's already listed: a guide
+    listing that is one gets its card ("fight") and the event feeds named for it. A show no listing is
+    gets a row of its own only when an event feed is named for it and its start time is known, so
+    nothing is listed twice, and nothing that can't be watched. ESPN's games are left alone."""
+    if not fightdb.selected():
+        return []
+    try:
+        feeds = _fight_feeds(now)
+        taken = set()
+        for p in progs:
+            if p.get("event") or (p.get("kind") or program_kind(p)) in ("replay", "show"):
+                continue
+            ev = fightdb.for_listing(p, now)
+            if not ev:
+                continue
+            taken.add(ev["id"])
+            p["fight"] = {**fightdb.public(ev), "main": fightdb.main_match(ev)}
+            p["sport"] = p.get("sport") or p["fight"]["sport"]
+            if not p.get("feeds") and feeds.get(ev["id"]):
+                p["feeds"] = feeds[ev["id"]]
+                p["feed"] = p["feeds"][0]
+        out = []
+        for ev in fightdb.events(now - fightdb.SHOW_LONG, now + 2 * 86400):
+            fs = feeds.get(ev["id"])
+            if ev["id"] in taken or not fs or not ev["timed"]:
+                continue
+            stop = ev["start"] + fightdb.SHOW_LONG
+            if stop <= now:
+                continue
+            pub = fightdb.public(ev)
+            out.append({"title": ev["name"], "subtitle": pub["promotion"], "descr": "", "category": "Sports",
+                        "start": ev["start"], "stop": stop, "is_live": int(ev["start"] <= now), "is_new": 0,
+                        "ch": None, "feed": fs[0], "feeds": fs, "event": None, "sport": pub["sport"],
+                        "kind": "live" if ev["start"] <= now else "on", "fight": {**pub, "main": fightdb.main_match(ev)}})
+        return out
+    except Exception:  # noqa: BLE001 - the cards are extra: Sports & Events still shows everything else
+        log.exception("Fight cards")
+        return []
+
+
 def _dedupe(progs, now):
     """The same game listed by two guides / channel copies: keep the first (lowest channel)."""
     seen, out = set(), []
@@ -438,6 +499,7 @@ def _games(now, later=True):
             p["feeds"] = _game_feeds(finder, by_id[p["event"]["id"]])
             p["feed"] = p["feeds"][0] if p["feeds"] else None       # the first choice
     progs += _game_items(evs, taken, now, finder)
+    progs += _fight_cards(progs, now)
     on_now = [p for p in progs if p["start"] <= now]
     upcoming = sorted((p for p in progs if p["start"] > now), key=lambda p: (p["start"], _ch_num(p)))[:300]
     for p in on_now + upcoming:
@@ -446,6 +508,8 @@ def _games(now, later=True):
         # "game" for a scoreboard game, else what the listing looks like (see program_kind)
         p["kind"] = "game" if e else (p.get("kind") or program_kind(p))
         p["heading"], p["matchup"] = heading(p)
+        if p.get("fight") and not p["matchup"]:         # a wrestling or fight card: its first match
+            p["matchup"] = p["fight"]["main"]
     # favorite teams' games first (Settings › Favorite teams), then games nothing here carries go
     # last. Then LIVE broadcasts first, then the rest; within each: earliest start, sport (unknown last), name
     on_now.sort(key=lambda p: (not _fav(p), not (p["ch"] or p.get("feed")), not p["is_live"], p["start"],

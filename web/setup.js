@@ -1013,6 +1013,43 @@ async function loadLeagues() {
   syncLeagues();
 }
 $("league-grid").addEventListener("change", saveLeagues);     // runs before the form's own change handler
+
+// Wrestling and fight promotions (TheSportsDB): the same cards as the leagues, saved in fight_promotions
+let promoList = null;
+function syncPromos() {
+  const want = new Set($("set-form").elements.fight_promotions.value.split(",").filter(Boolean));
+  $("promo-grid").querySelectorAll("input").forEach((b) => (b.checked = want.has(b.value)));
+  for (const card of $("promo-grid").querySelectorAll(".league-card")) {
+    const boxes = [...card.querySelectorAll("input")], on = boxes.filter((b) => b.checked).length;
+    card.querySelector(".lc-n").textContent = `${on} of ${boxes.length}`;
+    card.querySelector(".lc-all").textContent = on === boxes.length ? "None" : "All";
+    card.classList.toggle("on", on > 0);
+  }
+  $("promo-count").innerHTML = want.size ? `<b>${want.size}</b> selected` : "Off";
+}
+function savePromos() {
+  $("set-form").elements.fight_promotions.value = [...$("promo-grid").querySelectorAll("input:checked")].map((b) => b.value).sort().join(",");
+  syncPromos();
+}
+async function loadPromos() {
+  if (!promoList) {
+    promoList = await api("/api/sports/promotions");
+    const sports = [...new Set(promoList.map((p) => p.sport))];
+    $("promo-grid").innerHTML = sports.map((s) => `<div class="league-card"><div class="lc-head"><span class="lc-ico" aria-hidden="true">${s === "Wrestling" ? "🤼" : "🥊"}</span>`
+      + `<b>${esc(s === "MMA" ? "MMA & kickboxing" : s)}</b><span class="lc-n"></span><button type="button" class="lc-all" aria-label="Pick all or none of ${esc(s)}"></button></div><div class="chips">`
+      + promoList.filter((p) => p.sport === s).map((p) => `<label class="chip"${p.espn ? ' title="Followed on ESPN above, so ESPN has its cards"' : ""}><input type="checkbox" value="${esc(p.key)}"><span>${esc(p.name)}${p.espn ? " (ESPN)" : ""}</span></label>`).join("")
+      + "</div></div>").join("");
+  }
+  syncPromos();
+}
+$("promo-grid").addEventListener("change", savePromos);
+$("promo-grid").addEventListener("click", (e) => {
+  const b = e.target.closest(".lc-all");
+  if (!b) return;
+  const boxes = [...b.closest(".league-card").querySelectorAll("input")], all = boxes.every((x) => x.checked);
+  boxes.forEach((x) => (x.checked = !all));
+  savePromos(); syncSettings();
+});
 $("league-grid").addEventListener("click", (e) => {
   const b = e.target.closest(".lc-all"); if (!b) return;
   const boxes = [...b.closest(".league-card").querySelectorAll("input")], all = boxes.every((x) => x.checked);
@@ -1196,6 +1233,7 @@ loaders.settings = async () => {
   renderHomeRows();
   renderSportsLayout();
   try { await loadLeagues(); } catch (e) { $("league-grid").textContent = e.message; }
+  try { await loadPromos(); } catch (e) { $("promo-grid").textContent = e.message; }
   loadTeams();
   rememberSaved(); syncSettings();
   // other apps always get the http address, even when Setup is open over HTTPS (they'd refuse TunerBox's certificate)

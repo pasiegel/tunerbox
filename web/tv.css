@@ -1092,6 +1092,12 @@ html:not(.phone) #gstats .gs-head, html:not(.phone) #gs-teams, html:not(.phone) 
 .gs-gx span { font-size: .8em; color: var(--c-fg-cc); }
 .gs-gx em { font-style: normal; font-weight: 700; color: var(--a-sports); }
 .gs-empty { color: var(--dim); padding: 1.5em 0; text-align: center; }
+/* a wrestling or fight show (TheSportsDB) instead of the score line: its name, then the venue, on one line */
+.gs-show { display: flex; align-items: baseline; gap: .6em; min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; }
+.gs-show b { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.gs-show small { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 0; }
+.gs-show small, .gs-src { color: var(--dim); font-size: .85em; }
+.gs-src { padding-top: .6em; text-align: right; }
 .gs-foot { margin-top: 0; font-size: .85em; display: flex; gap: .8em; white-space: nowrap; }
 #gs-keys { min-width: 0; overflow: hidden; display: flex; gap: .9em; }
 #gs-keys span[hidden] { display: none; }
