@@ -816,21 +816,93 @@ $("guide-save").onclick = async () => {
 // ---------------------------------------------------------------- dvr
 loaders.dvr = async () => {
   const [recs, rules] = await Promise.all([api("/api/recordings"), api("/api/rules")]);
-  $("rec-body").innerHTML = recs.map((r) => `<tr data-id="${r.id}"><td><span class="tag">${r.status}</span></td>
-    <td>${esc(r.title)}${r.subtitle ? ` <span class="muted">· ${esc(r.subtitle)}</span>` : ""}${r.error ? `<div class="muted small">${esc(r.error)}</div>` : ""}</td>
-    <td>${r.number}</td><td>${fmt(r.start)}</td>
-    <td class="acts">${r.status === "done" ? `<a class="btn small" href="/api/recordings/${r.id}/file" target="_blank">Open</a>` : ""}
-    <button class="btn small danger" data-a="${["scheduled", "recording"].includes(r.status) ? "cancel" : "del"}">${r.status === "scheduled" ? "Cancel" : r.status === "recording" ? "Stop" : "Delete"}</button></td></tr>`).join("")
-    || '<tr><td colspan="5" class="muted">Nothing recorded yet. In the TV guide, highlight a show and press R.</td></tr>';
+  recTables(recs, rules);
   $("rule-body").innerHTML = rules.map((r) => `<tr data-id="${r.id}"><td>${esc(r.title)}</td><td>${r.number ?? "Any"}</td><td>${r.new_only ? "Yes" : "No"}</td>
+    <td>${ruleSelect("keep_last", r.keep_last, KEEP_LAST)}</td><td>${ruleSelect("watched_days", r.watched_days, WATCHED_DAYS)}</td>
     <td class="acts"><button class="btn small danger" data-a="rule">Delete</button></td></tr>`).join("")
-    || '<tr><td colspan="4" class="muted">No series recordings.</td></tr>';
+    || '<tr><td colspan="6" class="muted">No series recordings.</td></tr>';
 };
+// Recordings in groups: what's recording now, what's coming up, what's recorded and what didn't record,
+// each with the details that matter for it, and a one-line summary above
+const recSize = (b) => (!b ? "" : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
+const recLen = (s) => { const m = Math.round(s / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`; };
+const recTime = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+function recWatched(r) {
+  if (r.watched) return '<span class="tag">Watched</span>';
+  if (r.position > 30) {
+    const len = r.duration || r.stop - r.start;
+    return `<span class="tag">${recLen(r.position)} in${len ? ` of ${recLen(len)}` : ""}</span>`;
+  }
+  return '<span class="tag new">New</span>';
+}
+function recTables(recs, rules) {
+  const series = new Map(rules.map((r) => [r.id, r]));
+  const prog = (r, extra = "") => `<td>${esc(r.title || "Recording")}${r.subtitle ? ` <span class="muted">· ${esc(r.subtitle)}</span>` : ""}`
+    + `${r.episode ? ` <span class="muted small">${esc(r.episode)}</span>` : ""}${extra}</td>`;
+  const ch = (r) => `<td>${r.number}${r.channel_name ? ` <span class="muted small">${esc(r.channel_name)}</span>` : ""}</td>`;
+  const btn = (a, label) => `<button class="btn small danger" data-a="${a}">${label}</button>`;
+  const groups = [
+    { id: "now", title: "Recording now", head: ["Program", "Channel", "Time", "So far", ""],
+      rows: recs.filter((r) => r.status === "recording").sort((a, b) => a.start - b.start),
+      row: (r) => `${prog(r)}${ch(r)}<td>${recTime(r.start)} – ${recTime(r.stop)}</td><td>${recSize(r.size) || "—"}</td>`
+        + `<td class="acts">${btn("cancel", "Stop")}</td>` },
+    { id: "coming", title: "Coming up", head: ["Program", "Channel", "When", "Length", ""],
+      rows: recs.filter((r) => r.status === "scheduled").sort((a, b) => a.start - b.start),
+      row: (r) => `${prog(r, (r.conflict ? `<div class="small warn-text">⚠ ${esc(r.conflict)}</div>` : "")
+          + (series.has(r.rule_id) ? '<div class="muted small">Series recording</div>' : ""))}`
+        + `${ch(r)}<td>${fmt(r.start)}</td><td>${recLen(r.stop - r.start)}</td><td class="acts">${btn("cancel", "Cancel")}</td>` },
+    { id: "done", title: "Recorded", head: ["Program", "Channel", "Recorded", "Length", "Size", "Watched", ""],
+      rows: recs.filter((r) => (r.status === "done" || r.status === "cancelled") && r.file).sort((a, b) => b.start - a.start),
+      row: (r) => `${prog(r, r.status === "cancelled" ? '<div class="muted small">Stopped early</div>' : "")}${ch(r)}`
+        + `<td>${fmt(r.start)}</td><td>${recLen(r.duration || r.stop - r.start)}</td><td>${recSize(r.size)}</td><td>${recWatched(r)}</td>`
+        + `<td class="acts"><a class="btn small" href="/api/recordings/${r.id}/file" target="_blank">Open</a>${btn("del", "Delete")}</td>` },
+    { id: "failed", title: "Didn't record", head: ["Program", "Channel", "When", "Why", ""],
+      rows: recs.filter((r) => r.status === "failed" || (r.status === "cancelled" && !r.file)).sort((a, b) => b.start - a.start),
+      row: (r) => `${prog(r)}${ch(r)}<td>${fmt(r.start)}</td><td class="muted small">${esc(r.error || (r.status === "cancelled" ? "Cancelled" : ""))}</td>`
+        + `<td class="acts">${btn("remove", "Remove")}</td>` },
+  ];
+  const done = groups[2].rows, bytes = done.reduce((n, r) => n + (r.size || 0), 0);
+  const count = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+  $("rec-sum").textContent = recs.length ? [
+    groups[0].rows.length && `${groups[0].rows.length} recording now`,
+    groups[1].rows.length && `${groups[1].rows.length} coming up`,
+    `${count(done.length, "recording")}${bytes ? ` (${recSize(bytes)})` : ""}`,
+    done.filter((r) => !r.watched).length && `${done.filter((r) => !r.watched).length} not watched yet`,
+  ].filter(Boolean).join(" · ") : "";
+  const shown = groups.filter((g) => g.rows.length);
+  $("rec-body").innerHTML = shown.map((g) => `<h4 class="rec-group">${g.title} <span class="muted">${g.rows.length}</span></h4>`
+    + `<table class="grid" data-group="${g.id}"><thead><tr>${g.head.map((h) => `<th>${h}</th>`).join("")}</tr></thead>`
+    + `<tbody>${g.rows.map((r) => `<tr data-id="${r.id}">${g.row(r)}</tr>`).join("")}</tbody></table>`).join("")
+    || '<p class="muted">Nothing recorded yet. In the TV guide, highlight a show and press R.</p>';
+}
+const KEEP_LAST = [[0, "All"], [1, "Newest 1"], [3, "Newest 3"], [5, "Newest 5"], [10, "Newest 10"], [20, "Newest 20"]];
+const WATCHED_DAYS = [[0, "Never"], [1, "After 1 day"], [3, "After 3 days"], [7, "After 7 days"], [14, "After 14 days"], [30, "After 30 days"]];
+function ruleSelect(field, val, opts) {
+  val = +val || 0;
+  if (!opts.some(([v]) => v === val)) opts = [...opts, [val, field === "keep_last" ? `Newest ${val}` : `After ${val} days`]];
+  return `<select data-f="${field}" aria-label="${field === "keep_last" ? "Keep" : "Delete watched"}">${opts.map(([v, t]) =>
+    `<option value="${v}"${v === val ? " selected" : ""}>${t}</option>`).join("")}</select>`;
+}
+$("rule-body").addEventListener("change", async (e) => {
+  const sel = e.target.closest("select[data-f]"); if (!sel) return;
+  const id = sel.closest("tr").dataset.id, title = sel.closest("tr").cells[0].textContent;
+  let n = 0;      // how many recordings this deletes straight away: ask first
+  try { n = (await api(`/api/rules/${id}/retention?${sel.dataset.f}=${+sel.value}`)).deleted || 0; } catch (_) { /* save without asking */ }
+  if (n && !confirm(`This deletes ${n} recording${n === 1 ? "" : "s"} of ${title} now, and they can't be got back. Continue?`)) {
+    loaders.dvr(); return;
+  }
+  try {
+    const r = await api(`/api/rules/${id}`, { method: "POST", body: { [sel.dataset.f]: +sel.value } });
+    toast(r.deleted ? `Saved: ${r.deleted} old recording${r.deleted === 1 ? "" : "s"} deleted` : "Saved");
+  } catch (err) { toast(err.message); }
+  loaders.dvr();
+});
 document.querySelector("#tab-dvr").addEventListener("click", async (e) => {
   const b = e.target.closest("button"); if (!b) return;
   const id = b.closest("tr").dataset.id;
   if (b.dataset.a === "cancel") await api(`/api/recordings/${id}`, { method: "DELETE" });
   if (b.dataset.a === "del" && confirm("Delete this recording and its file?")) await api(`/api/recordings/${id}?delete=1`, { method: "DELETE" });
+  if (b.dataset.a === "remove") await api(`/api/recordings/${id}?delete=1`, { method: "DELETE" });     // no file to lose
   if (b.dataset.a === "rule") await api(`/api/rules/${id}`, { method: "DELETE" });
   loaders.dvr();
 });

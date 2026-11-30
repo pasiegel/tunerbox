@@ -54,13 +54,19 @@ function toast(msg, ms = 2500) {
   const t = $("toast"); t.textContent = msg; t.classList.remove("hidden");
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), ms);
 }
+// a show the DVR is recording right now (p.rec: "recording" or "scheduled", from /api/guide). The guide keeps
+// its data for a few minutes, so one set to record that's on now counts too: it has just started recording.
+function recNow(p, n0 = now()) {
+  return !!(p && p.rec && n0 < p.stop && (p.rec === "recording" || p.start <= n0));
+}
 function flags(p) {
   if (!p) return "";
   let f = "";
   if (p.is_live) f += '<span class="flag live">LIVE</span>';
   if (p.is_new) f += '<span class="flag">NEW</span>';
   if (p.rating) f += `<span class="flag cc">${esc(p.rating)}</span>`;
-  if (p.rec) f += '<span class="flag rec">&#9679; REC</span>';
+  if (recNow(p)) f += '<span class="flag rec now"><i>&#9679;</i> RECORDING</span>';
+  else if (p.rec) f += '<span class="flag rec">&#9679; REC</span>';
   if (p.remind) f += '<span class="flag remind">&#128276;</span>';
   return f;
 }

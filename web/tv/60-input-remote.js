@@ -279,7 +279,7 @@ function handleKey(k, ev) {
       if (!dvrOn()) { toast(DVR_OFF, 5000); break; }
       const ch = curCh();
       if (ch && ch.feed) toast("Event feeds can't be recorded (they have no guide listing)");
-      else if (ch) nowNext(ch.number, true).then((d) => d.now ? programDialog(ch, d.now) : toast("No guide information to record"));
+      else if (ch) nowNext(ch.number, true).then((d) => d.now ? recordDialog(ch, d.now) : toast("No guide information to record"));
       break;
     }
     case "u": toggleMute(); break;
