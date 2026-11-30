@@ -49,7 +49,7 @@ _lock = threading.Lock()          # the summary cache
 _lookup_lock = threading.Lock()   # one rebuild of the lookup at a time; never held while reading it
 _cache = {}                       # game id -> (fetched at, summary)
 # a snapshot, replaced whole (never changed in place), so readers need no lock
-_lookup = {"t": 0, "ch": {}, "feed": {}, "games": []}
+_lookup = {"t": 0, "ch": {}, "feed": {}, "games": [], "fight_ch": {}, "fight_feed": {}}
 # leagues left out of Live scores (except your favorite teams' games, which are always listed, first). Men's college basketball stays: its scoreboard is Division I only
 # (scoreboard.py asks ESPN for groups=50), the same as the Sports screen.
 SCORES_SKIP = {"ncaaw"}
@@ -63,7 +63,7 @@ def _refresh_lookup(now):
     is the whole Sports list (a second or so on a big lineup), so it runs under its own lock: the
     stats of a game already looked up never wait for it."""
     global _lookup
-    ch, feed = {}, {}
+    ch, feed, fch, ffeed = {}, {}, {}, {}
     try:
         games = sports.overview("now").get("on_now", [])
     except Exception:  # noqa: BLE001 - no lookup is "no game here", not an error for the screen
@@ -71,13 +71,19 @@ def _refresh_lookup(now):
         games = []
     for g in games:
         e = g.get("event")
+        if g.get("fight"):          # a wrestling or fight show's card (TheSportsDB), for the panel
+            for c in ([g["ch"]] if g.get("ch") else []) + (g.get("also") or []):
+                fch.setdefault(str(c["number"]), g["fight"])
+            for f in g.get("feeds") or []:
+                ffeed.setdefault(f["key"], g["fight"])
         if not e:
             continue
         for c in ([g["ch"]] if g.get("ch") else []) + (g.get("also") or []):
             ch.setdefault(str(c["number"]), e["id"])
         for f in g.get("feeds") or []:
             feed.setdefault(f["key"], e["id"])
-    _lookup = {"t": now, "ch": ch, "feed": feed, "games": [g for g in games if g.get("event")]}
+    _lookup = {"t": now, "ch": ch, "feed": feed, "games": [g for g in games if g.get("event")],
+               "fight_ch": fch, "fight_feed": ffeed}
 
 
 def _current(now):
@@ -93,6 +99,12 @@ def game_for(ch="", feed="", now=None):
     """The scoreboard game id ("nba:401..." ) on channel `ch` or event feed `feed`, or None."""
     lk = _current(now or time.time())
     return lk["feed"].get(feed) if feed else lk["ch"].get(str(ch))
+
+
+def fight_for(ch="", feed="", now=None):
+    """The wrestling or fight card (fightdb.public) of the show on channel `ch` or event feed `feed`, or None."""
+    lk = _current(now or time.time())
+    return lk["fight_feed"].get(feed) if feed else lk["fight_ch"].get(str(ch))
 
 
 def places(ch="", feed="", now=None):

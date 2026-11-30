@@ -17,7 +17,7 @@ import time
 
 from rapidfuzz import fuzz, process
 
-from . import config, db, epg, guide, probe, scoreboard
+from . import config, db, epg, fightdb, guide, probe, scoreboard
 from .text import is_foreign, norm
 
 log = logging.getLogger("tunerbox.sports")
@@ -41,7 +41,11 @@ SPORTS_CHANNEL = re.compile(
 SPORT_TITLE = re.compile(
     r"\b(wwe|aew|all elite wrestling|nxt|smackdown|monday night raw|wwe raw|tna|ring of honor|roh wrestling|njpw|"
     r"new japan pro.?wrestling|lucha libre|nwa powerrr?|wrestling|ufc|bellator|pfl|bkfc|kickboxing|"
-    r"boxing|premier boxing champions|top rank|pbr|professional bull riders|bull riding|rodeo|monster jam)\b", re.I)
+    r"boxing|premier boxing champions|top rank|pbr|professional bull riders|bull riding|rodeo|monster jam|"
+    # more promotions (wrestling, MMA, kickboxing): full names, or short ones nothing else uses
+    r"bare knuckle|gcw|game changer wrestling|mlw|cmll|lucha libre aaa|aaa lucha libre|house of hardcore|"
+    r"czw|aiw|stardom|one friday fights|one fight night|cage warriors|invicta fc|"   # not "ONE Championship Weekly"
+    r"glory \d+|glory rivals|glory kickboxing|k-1|oktagon|ksw|jungle fight|boxeo)\b", re.I)
 # ...unless it's a show about the sport, not the sport: recaps, countdowns, documentaries, movies
 NOT_SPORT_TITLE = re.compile(
     r"\b(countdown|preview|recap|rewind|classics?|unleashed|highlights|best of|greatest|legends|top \d+|"
@@ -70,20 +74,23 @@ COUNTRY_PREFIX = re.compile(r"^\W*([A-Za-z]{2,3})\s*[|:]")
 # Which sport a guide listing is. The guide category is often just "Sports", so the title decides.
 # First match wins: soccer comes before football so "Premier League Football" counts as soccer.
 SPORT_TYPES = [(name, re.compile(rx, re.I)) for name, rx in [
-    ("Soccer", r"\b(soccer|f[uú]tbol|mls|nwsl|premier league|epl|la ?liga|liga mx|serie a|bundesliga|ligue 1|uefa|"
+    ("Soccer", r"\b(soccer|f[uú]tbol|futebol|efl|mls|nwsl|premier league|epl|la ?liga|liga mx|serie a|bundesliga|ligue 1|uefa|"
                r"champions league|europa league|fifa|world cup|copa|concacaf|fa cup|carabao)\b"),
     ("Football", r"\b(nfl|ncaaf|cfb|xfl|ufl|cfl|football|super bowl|bowl game)\b"),
-    ("Basketball", r"\b(nba|wnba|ncaab|cbb|basketball|march madness|final four)\b"),
-    ("Baseball", r"\b(mlb|baseball|world series)\b"),
+    ("Basketball", r"\b(nba|wnba|ncaab|cbb|basketball|baloncesto|march madness|final four)\b"),
+    ("Baseball", r"\b(mlb|baseball|b[eé]isbol|world series)\b"),
     ("Softball", r"\bsoftball\b"),
     ("Hockey", r"\b(nhl|hockey|stanley cup)\b"),
     ("Golf", r"\b(golf|pga|lpga|liv golf|masters tournament|ryder cup)\b"),
     ("Tennis", r"\b(tennis|atp|wta|wimbledon|us open tennis)\b"),
     ("Motorsports", r"\b(nascar|f1|formula 1|formula one|indycar|motogp|imsa|motocross|supercross|"
                     r"auto racing|motorsports?|grand prix|drag racing)\b"),
-    ("MMA", r"\b(ufc|mma|mixed martial arts|martial arts|bellator|pfl|bkfc|bare knuckle|kickboxing)\b"),
-    ("Boxing", r"\bboxing\b"),
-    ("Wrestling", r"\b(wrestling|wwe|aew|raw|smackdown|nxt|tna|ring of honor|njpw|lucha libre)\b"),
+    ("MMA", r"\b(ufc|mma|mixed martial arts|martial arts|bellator|pfl|bkfc|bare knuckle|kickboxing|grappling|"
+            r"one championship|one friday fights|one fight night|cage warriors|invicta fc|glory \d+|glory rivals|"
+            r"glory kickboxing|k-1|oktagon|ksw|jungle fight)\b"),
+    ("Boxing", r"\b(boxing|boxeo)\b"),
+    ("Wrestling", r"\b(wrestling|wwe|aew|raw|smackdown|nxt|tna|ring of honor|njpw|lucha libre|gcw|mlw|cmll|"
+                  r"aaa lucha libre|house of hardcore|czw|aiw|stardom|nwa powerrr?)\b"),
     ("Volleyball", r"\bvolleyball\b"),
     ("Lacrosse", r"\blacrosse\b"),
     ("Rugby", r"\brugby\b"),
@@ -106,8 +113,20 @@ _GENERIC_SPORT = re.compile(r"^(sports?|sports? events?|sporting events?|multi-s
                             r"extreme sports|sports? non-event|sports talk)$", re.I)
 
 
+# FloSports names its feeds "flowrestling: ...", "flohoops: ...": the sport is glued to "flo", so no word matches
+FLO = {"wrestling": "Wrestling", "hockey": "Hockey", "hoops": "Basketball", "grappling": "MMA", "rugby": "Rugby",
+       "track": "Track & Field", "racing": "Motorsports", "swimming": "Swimming", "bikes": "Cycling",
+       "cycling": "Cycling", "football": "Football", "volleyball": "Volleyball", "softball": "Softball",
+       "baseball": "Baseball", "lacrosse": "Lacrosse", "bowling": "Bowling", "gymnastics": "Gymnastics",
+       "soccer": "Soccer"}
+_FLO = re.compile(r"^\W*flo(" + "|".join(FLO) + r")\s*:", re.I)
+
+
 def sport_type(p):
     """'Basketball', 'Football'... for a guide listing, or '' when it can't tell."""
+    m = _FLO.match(p.get("title") or "")
+    if m:
+        return FLO[m.group(1).lower()]
     cats = [c.strip() for c in [p.get("category") or ""] + (p.get("genres") or "").split("|")]
     cats = " | ".join(c for c in cats if c and not _GENERIC_SPORT.match(c))
     # title first: UK-style guides file soccer under "Football"
@@ -350,6 +369,67 @@ def _game_items(evs, taken, now, finder):
     return out
 
 
+_fc_cache = {"key": None, "feeds": {}}
+
+
+def _fight_feeds(now):
+    """{TheSportsDB show id: [event feeds named for it]}, worked out once a minute (the feeds are many)."""
+    key = (id(_base()), now // 60, fightdb._cache["t"])
+    if _fc_cache["key"] != key:
+        out = {}
+        for r in _event_rows():
+            name = r["name"] or ""
+            if (HEADER.search(name) or ENDED.match(name) or not group_kind(r["grp"], name)
+                    or not in_region(r["grp"]) or not fightdb.promotion_of(name)):
+                continue
+            ev = fightdb.for_feed(name, now)
+            if ev:
+                out.setdefault(ev["id"], []).append(_feed_out(r))
+        _fc_cache.update(key=key, feeds=out)
+    return _fc_cache["feeds"]
+
+
+def _fight_cards(progs, now):
+    """Wrestling and fight shows from TheSportsDB (fightdb.py), added to what's already listed: a guide
+    listing that is one gets its card ("fight") and the event feeds named for it. A show no listing is
+    gets a row of its own only when an event feed is named for it and its start time is known, so
+    nothing is listed twice, and nothing that can't be watched. ESPN's games are left alone."""
+    if not fightdb.selected():
+        return []
+    try:
+        feeds = _fight_feeds(now)
+        taken = set()
+        for p in progs:
+            if p.get("event") or (p.get("kind") or program_kind(p)) in ("replay", "show"):
+                continue
+            ev = fightdb.for_listing(p, now)
+            if not ev:
+                continue
+            taken.add(ev["id"])
+            p["fight"] = {**fightdb.public(ev), "main": fightdb.main_match(ev)}
+            p["sport"] = p.get("sport") or p["fight"]["sport"]
+            if not p.get("feeds") and feeds.get(ev["id"]):
+                p["feeds"] = feeds[ev["id"]]
+                p["feed"] = p["feeds"][0]
+        out = []
+        for ev in fightdb.events(now - fightdb.SHOW_LONG, now + 2 * 86400):
+            fs = feeds.get(ev["id"])
+            if ev["id"] in taken or not fs or not ev["timed"]:
+                continue
+            stop = ev["start"] + fightdb.SHOW_LONG
+            if stop <= now:
+                continue
+            pub = fightdb.public(ev)
+            out.append({"title": ev["name"], "subtitle": pub["promotion"], "descr": "", "category": "Sports",
+                        "start": ev["start"], "stop": stop, "is_live": int(ev["start"] <= now), "is_new": 0,
+                        "ch": None, "feed": fs[0], "feeds": fs, "event": None, "sport": pub["sport"],
+                        "kind": "live" if ev["start"] <= now else "on", "fight": {**pub, "main": fightdb.main_match(ev)}})
+        return out
+    except Exception:  # noqa: BLE001 - the cards are extra: Sports & Events still shows everything else
+        log.exception("Fight cards")
+        return []
+
+
 def _dedupe(progs, now):
     """The same game listed by two guides / channel copies: keep the first (lowest channel)."""
     seen, out = set(), []
@@ -419,6 +499,7 @@ def _games(now, later=True):
             p["feeds"] = _game_feeds(finder, by_id[p["event"]["id"]])
             p["feed"] = p["feeds"][0] if p["feeds"] else None       # the first choice
     progs += _game_items(evs, taken, now, finder)
+    progs += _fight_cards(progs, now)
     on_now = [p for p in progs if p["start"] <= now]
     upcoming = sorted((p for p in progs if p["start"] > now), key=lambda p: (p["start"], _ch_num(p)))[:300]
     for p in on_now + upcoming:
@@ -427,6 +508,8 @@ def _games(now, later=True):
         # "game" for a scoreboard game, else what the listing looks like (see program_kind)
         p["kind"] = "game" if e else (p.get("kind") or program_kind(p))
         p["heading"], p["matchup"] = heading(p)
+        if p.get("fight") and not p["matchup"]:         # a wrestling or fight card: its first match
+            p["matchup"] = p["fight"]["main"]
     # favorite teams' games first (Settings › Favorite teams), then games nothing here carries go
     # last. Then LIVE broadcasts first, then the rest; within each: earliest start, sport (unknown last), name
     on_now.sort(key=lambda p: (not _fav(p), not (p["ch"] or p.get("feed")), not p["is_live"], p["start"],

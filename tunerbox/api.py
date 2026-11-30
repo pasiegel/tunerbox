@@ -21,7 +21,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTe
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import bundle, config, connections, https, db, dvr, epg, gamestats, guide, hls, home, jobs, library, libtasks, lineup, logview, matcher, media, multiview, mvstream, remote, scoreboard, sources, sports, tracks, vod
+from . import bundle, config, connections, https, db, dvr, epg, fightdb, gamestats, guide, hls, home, jobs, library, libtasks, lineup, logview, matcher, media, multiview, mvstream, remote, scoreboard, sources, sports, tracks, vod
 from . import streaming, tuner
 from .streaming import ffmpeg_stream, stop_client
 from . import reminders  # noqa: I001
@@ -424,11 +424,22 @@ def api_sports_stats(ch: str = "", feed: str = "", id: str = ""):
     while watching, and the other live games. "game" is null when the scoreboard doesn't know a game
     there; "others" still lists every live game, so the panel can open on its Live scores tab.
     "enabled" is false when no leagues or favorite teams are picked in Setup › Settings › Sports."""
+    # "fight" (only when there is one): a wrestling or fight show's card from TheSportsDB (fightdb), when no
+    # scoreboard game is there. Without one the answer is what it always was.
+    fight = None if id or not fightdb.selected() else gamestats.fight_for(ch=ch, feed=feed)
+    extra = {"fight": fight} if fight else {}
     if not scoreboard.selected():
-        return {"game": None, "others": [], "enabled": False}
+        return {"game": None, "others": [], "enabled": bool(fight), **extra}
     gid = id or gamestats.game_for(ch=ch, feed=feed)
     game = gamestats.summary(gid) if gid else None
-    return {"game": game, "others": gamestats.others(gid if game else None), "enabled": True}
+    return {"game": game, "others": gamestats.others(gid if game else None), "enabled": True,
+            **({} if game else extra)}
+
+
+@app.get("/api/sports/promotions")
+def api_sports_promotions():
+    """Setup › Sports: the wrestling and fight promotions whose cards can be read from TheSportsDB."""
+    return fightdb.promotion_list()
 
 
 @app.get("/api/sports/places")
@@ -928,12 +939,15 @@ def api_save_settings(request: Request, data: dict = Body(...)):
     before = (config.get("gracenote") or {}).get("lineup_id") or ""
     leagues = scoreboard.selected()
     fav_teams = config.get("sports_teams")
+    promos = fightdb.selected()
     adult = config.get("vod_show_adult")
     config.update(data)
     if config.get("vod_show_adult") != adult:
         jobs.vod_scan()             # adult titles are left out (or kept) while the lists are read
     if scoreboard.selected() != leagues or config.get("sports_teams") != fav_teams:
         scoreboard.tick(force=True)     # fetch the newly picked leagues (and teams' games) now, not at the next refresh
+    if fightdb.selected() != promos and fightdb.selected():
+        fightdb.tick(force=True)        # read the newly picked promotions' shows now
     after = (config.get("gracenote") or {}).get("lineup_id") or ""
     if before and after != before:
         # a different provider has different channel numbers: drop the old ones (your

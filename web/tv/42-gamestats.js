@@ -4,7 +4,7 @@
 // Live scores tab it becomes a slim panel down the right with a tile per game, like Home's. The picture
 // keeps playing full size behind it (on a phone the panel is a sheet under it); channel and volume keys
 // still work, and the panel follows the new channel.
-const GS = { tab: 0, data: null, others: [], sel: 0, key: "", t: 0, timer: null };
+const GS = { tab: 0, data: null, others: [], fight: null, sel: 0, key: "", t: 0, timer: null };
 const GS_REFRESH = 20000;
 
 // where the panel sits (not on a phone, where it's a sheet):
@@ -106,8 +106,13 @@ function gsSnap(spot) {
 const gsKey = (ch) => (ch ? (ch.feed ? `f:${ch.feed}` : `c:${ch.number}`) : "");
 function gsTabs() {
   const d = GS.data;
-  // no game the scoreboard knows on this channel: just the live games, if there are any
-  if (!d) return GS.others.length ? [{ label: "Scores", scores: true }] : [];
+  // no game the scoreboard knows on this channel: a wrestling or fight show's card (TheSportsDB) and
+  // its results once it's over, then the live games, if there are any
+  if (!d) {
+    const f = GS.fight;
+    return [f && f.card.length && { label: "Card", fight: "card" }, f && f.results.length && { label: "Results", fight: "results" },
+            GS.others.length && { label: "Scores", scores: true }].filter(Boolean);
+  }
   // one tab per team's players, so the list stays short, then the team stats, the plays, and every
   // other game on now in the leagues you follow
   // wide (made bigger): both teams' players side by side on one tab
@@ -143,15 +148,15 @@ async function gsLoad() {
   if (!ch) return;
   const moved = key !== GS.key;
   GS.key = key; GS.t = Date.now();
-  if (moved) { GS.data = null; GS.others = []; GS.tab = 0; GS.sel = 0; gsRender("Loading…"); }
+  if (moved) { GS.data = null; GS.others = []; GS.fight = null; GS.tab = 0; GS.sel = 0; gsRender("Loading…"); }
   let d;
   try { d = await api(`/api/sports/stats?${ch.feed ? `feed=${encodeURIComponent(ch.feed)}` : `ch=${encodeURIComponent(ch.number)}`}`); }
   catch (e) { if (!GS.data) gsRender(`Couldn't get the stats: ${e.message}`); return; }
   if (gsKey(curCh()) !== key || $("gstats").classList.contains("hidden")) return;
-  GS.data = d.game; GS.others = d.others || [];
+  GS.data = d.game; GS.others = d.others || []; GS.fight = d.fight || null;
   GS.sel = Math.min(GS.sel, Math.max(0, GS.others.length - 1));
   if (d.enabled === false) { gsRender("Sports scores are off. To turn them on, go to Setup › Settings › Sports and pick the leagues (or teams) you follow."); return; }
-  if (!d.game && !GS.others.length) { gsRender("No games are live right now."); return; }
+  if (!d.game && !GS.others.length && !(GS.fight && GS.fight.card.length)) { gsRender("No games are live right now."); return; }
   GS.tab = Math.min(GS.tab, Math.max(0, gsTabs().length - 1));
   gsRender();
 }
@@ -201,7 +206,8 @@ function gsTeamTables(team) {
 
 function gsRender(msg) {
   const d = GS.data, body = $("gs-body"), scroll = body.scrollTop;
-  const scoresOnly = !d && GS.others.length && msg === undefined;
+  const f = !d && GS.fight;
+  const scoresOnly = !d && (GS.others.length || (f && f.card.length)) && msg === undefined;
   const tabs = gsTabs(), tab = tabs[GS.tab];
   // the Live scores tab (or nothing but live scores) uses the tall side panel, everything else the corner card
   const onScores = msg === undefined && !!(tab && tab.scores);
@@ -211,7 +217,7 @@ function gsRender(msg) {
   $("gs-keys").innerHTML = (onScores
     ? [hint("&#9664; &#9654;", "Tabs", 2), hint("&#9650; &#9660;", "Pick", 3), hint("OK", "Watch", 1), hint("Esc", "Close", 0)]
     : [hint("&#9664; &#9654;", "Tabs", 2), hint("&#9650; &#9660;", "Scroll", 3), hint("OK", "Move", 4), hint("Esc", "Close", 0)]).join("");
-  $("gs-league").textContent = d ? (d.state === "in" ? `${d.league} · LIVE` : d.league) : "";
+  $("gs-league").textContent = d ? (d.state === "in" ? `${d.league} · LIVE` : d.league) : f && msg === undefined ? f.promotion : "";
   $("gs-clock").textContent = d ? d.detail : "";
   $("gs-upd").textContent = "";
   if (!d && !scoresOnly) {
@@ -224,7 +230,7 @@ function gsRender(msg) {
   // no game on this channel: no header, just the Live scores tab. Otherwise one line: logo, short
   // name and score for each side, mirrored either side of the dash (the leader brighter)
   // the record goes under the name; a logo that won't load is dropped (the name is beside it)
-  $("gs-teams").innerHTML = !d ? "" : d.teams.map((t, i) => `<div class="gs-team ${i ? "r" : "l"}${t.score !== "" && +t.score === hi ? " lead" : ""}" title="${esc(t.name)}">`
+  $("gs-teams").innerHTML = !d ? (f ? `<div class="gs-show"><b>${esc(f.name)}</b>${f.venue || f.place ? `<small>${esc([f.venue, f.place].filter(Boolean).join(" · "))}</small>` : ""}</div>` : "") : d.teams.map((t, i) => `<div class="gs-team ${i ? "r" : "l"}${t.score !== "" && +t.score === hi ? " lead" : ""}" title="${esc(t.name)}">`
     + `<i style="${/^[0-9a-f]{6}$/i.test(t.color || "") ? `background:#${t.color}` : ""}"></i>`
     + (t.logo ? `<img src="${esc(safePic(t.logo))}" alt="" onerror="this.remove()">` : "")
     + `<div><b>${esc(t.short || t.abbr || t.name)}</b>${t.record ? `<small>${esc(t.record)}</small>` : ""}</div><em>${esc(t.score)}</em></div>`).join(`<span class="gs-dash">–</span>`);
@@ -235,6 +241,9 @@ function gsRender(msg) {
     html = `<div class="gs-cols">${d.players.map((p) => `<div><div class="gs-colh">${esc(p.abbr)}</div>${gsTeamTables(p)}</div>`).join("")}</div>`;
   } else if (tab.team) {
     html = gsTeamTables(tab.team);
+  } else if (tab.fight) {
+    html = f[tab.fight].map((m) => `<div class="gs-play">${m.type ? `<small>${esc(m.type)}</small>` : ""}${esc(m.who)}</div>`).join("")
+      + `<div class="gs-src">From TheSportsDB</div>`;
   } else if (tab.scores) {
     html = GS.others.map(gsGame).join("");
   } else if (tab.label === "Team") {

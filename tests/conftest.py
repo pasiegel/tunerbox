@@ -29,6 +29,13 @@ def details_grabbed_in_the_scan(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_thesportsdb(monkeypatch):
+    """Tests never read TheSportsDB: saving settings that change the promotions would start a read."""
+    from tunerbox import fightdb
+    monkeypatch.setattr(fightdb, "tick", lambda *a, **k: False)
+
+
+@pytest.fixture(autouse=True)
 def fresh_data():
     """Empty data folder, default settings and a new database for each test."""
     for p in _DATA.iterdir():

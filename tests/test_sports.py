@@ -15,6 +15,22 @@ from tunerbox import config, db, guide, scoreboard, sports
     ("NASCAR Cup Series", "Sports", "Motorsports"),
     ("UFC Fight Night", "Sports", "MMA"),
     ("SportsCenter", "Sports", ""),
+    # FloSports glues the sport to "flo"; other languages; promotions
+    ("flowrestling: 2026 Garden State Classic (Mat 5)", "", "Wrestling"),
+    ("flohoops: 2026 Bowling Green vs North Carolina A&T - Women's", "", "Basketball"),   # not Bowling
+    ("flobikes: 2026 UCI Cyclocross World Cup Race #1", "", "Cycling"),                   # not Soccer (World Cup)
+    ("flohockey: 2026 Ottawa Valley Titans U14 AAA vs Pittsburgh U14", "", "Hockey"),     # "AAA" isn't wrestling
+    ("Florida State at Miami", "Football", "Football"),                                  # "flo" alone is nothing
+    ("Liga Mexicana de Béisbol", "Sports", "Baseball"),
+    ("Baloncesto Mexicano LNBP", "Sports", "Basketball"),
+    ("Boxeo", "Sports", "Boxing"),
+    ("EFL Championship", "Sports", "Soccer"),
+    ("PPV EVENT 06: Cage Warriors 214 Unplugged", "", "MMA"),
+    ("LIVE EVENT 01 - 8:30am ONE Friday Fights 180", "", "MMA"),
+    ("Glory Rivals 6", "Sports", "MMA"),
+    ("GCW Bedlam In Boise", "", "Wrestling"),
+    ("CMLL Lunes Clasico", "", "Wrestling"),
+    ("NWA Powerrr", "", "Wrestling"),
 ])
 def test_sport_type(title, category, want):
     assert sports.sport_type({"title": title, "category": category, "subtitle": ""}) == want
@@ -64,7 +80,17 @@ def test_on_now_live_first_then_start_sport_name():
     ("Rodeo", "", True),
     ("Fight Sports: World Championship Kickboxing", "Martial arts", True),
     ("NBA Basketball", "Sports", True),                # the category still counts
+    ("Bare Knuckle Fighting Championship", "", True),
+    ("Spartan Bare Knuckle", "", True),
+    ("ONE Friday Fights 180", "", True),
+    ("Cage Warriors 214: Unplugged", "", True),
+    ("Glory Rivals 6", "", True),
+    ("MLW Fusion", "", True),
+    ("Lucha Libre AAA Worldwide", "", True),
     ("Raw Questions Relevant Answers", "", False),     # a bare "Raw" or "Impact" isn't wrestling
+    ("ONE Championship Weekly", "", False),            # a magazine show about it
+    ("Glory", "Movie", False),                         # "Glory" alone is a film
+    ("Morning Glory", "", False),
     ("World Impact With Dr. Billy Wilson", "", False),
     ("WWE Legends", "Series", False),                  # shows about the sport
     ("UFC Countdown", "", False),

@@ -105,6 +105,10 @@ DEFAULTS = {
     "sports_layout": "basic",
     # A favorite team's game that turns close late on (or goes to overtime) pops up on the TV
     "sports_close_alerts": True,
+    # Wrestling and fight promotions whose shows' cards, venues and results are read from TheSportsDB and
+    # added to their listings and event feeds on Sports & Events (keys are in fightdb.py; [] = off)
+    "fight_promotions": ["wwe", "aew", "njpw", "cmll", "aaa", "gcw", "mlw", "aiw", "czw", "icw", "hoh",
+                         "ufc", "one", "cagewarriors", "invicta", "bkfc", "glory", "k1"],
     # Network name: what this box is called when Plex, Jellyfin, Emby or Channels DVR find it as an
     # HDHomeRun tuner, so two TunerBoxes on one network can be told apart (home-screen apps stay "TunerBox")
     "box_name": "TunerBox",
@@ -124,6 +128,9 @@ DEFAULTS = {
     # when a playlist has no connection left, a recording that's starting takes one from live TV
     # (that screen is told what's recording and offered that channel instead)
     "dvr_takes_connection": True,
+    # when a playlist has no connection left, a channel another screen is watching on it moves to
+    # another playlist's copy of that channel (where there's room), so the new stream can start
+    "conn_auto_move": True,
     # Extra stream cache in seconds (0 = fastest channel changes). Each TV screen can override it
     # in its Menu. Also keeps a read-ahead buffer on the server so a slow Wi-Fi viewer never stalls the provider.
     "stream_buffer": 0,
@@ -370,7 +377,7 @@ def clean_changes(changes: dict, from_pc: bool, allow=()) -> dict:
             v = [str(u).strip() for u in v if str(u).strip()]
         elif k == "allowed_hosts":
             v = sorted({str(h).strip().lower().rstrip(".") for h in v if str(h).strip()})
-        elif k == "sports_leagues":
+        elif k in ("sports_leagues", "fight_promotions"):
             v = sorted({str(x).strip().lower() for x in v if str(x).strip()})
         elif k == "sports_teams":
             v = sorted({str(x).strip().lower() for x in v if re.fullmatch(r"[a-z0-9]+:[a-z0-9-]+", str(x).strip().lower())})

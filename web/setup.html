@@ -291,6 +291,11 @@
           <div class="league-grid" id="league-grid"></div>
         </div>
         <div class="set-block">
+          <div class="set-head"><span class="set-text"><b>Wrestling and fight cards</b><small>Each show's card and venue (and once it's over, the results) from TheSportsDB, added to its listing or event feed under Sports. A show only an event feed carries gets a row of its own. UFC comes from ESPN instead when it's picked above. TheSportsDB is free and kept by fans, so a card can be missing or late.</small></span><output id="promo-count"></output></div>
+          <input type="hidden" name="fight_promotions" data-list="1">
+          <div class="league-grid" id="promo-grid"></div>
+        </div>
+        <div class="set-block">
           <div class="set-head"><span class="set-text"><b>Favorite teams</b><small>Their games come first under Sports › On Now, and pop up on the TV when they start so you can switch to them with OK. A team's league is followed even if it isn't picked above.</small></span><output id="team-count"></output></div>
           <input type="hidden" name="sports_teams" data-list="1">
           <div class="chips fav-teams" id="fav-teams"></div>
@@ -327,6 +332,7 @@
         <label class="set-row"><span class="set-text"><b>Fast channel start</b><small>Starts live channels a second or more sooner by looking at less of each stream first. On a few channels this can leave out a sound track; turn it off again if one goes silent.</small></span><input type="checkbox" class="toggle" name="fast_start"></label>
         <label class="set-row"><span class="set-text"><b>My Channels picture size</b></span><select name="media_resolution"><option value="1080">1080p (best)</option><option value="720">720p (less CPU)</option></select></label>
         <label class="set-row"><span class="set-text"><b>Tuners offered to Plex / Emby / Jellyfin</b><small>0 = automatic.</small></span><span class="unit-field"><input name="tuner_count" type="number" min="0" max="32"><em>tuners</em></span></label>
+        <label class="set-row"><span class="set-text"><b>Move channels to free a connection</b><small>When a playlist has no connection left, a channel another screen is watching on it moves to another playlist that has the same channel and a free connection, so the new channel can start. That screen keeps playing, with a jump of a second or two. Recordings are never moved.</small></span><input type="checkbox" class="toggle" name="conn_auto_move"></label>
       </div>
 
       <div class="set-group" data-cat="dvr" data-label="DVR">

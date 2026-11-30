@@ -146,6 +146,13 @@ CREATE TABLE IF NOT EXISTS sports_events (  -- games from the scoreboard (see sc
     start INTEGER NOT NULL,
     data TEXT NOT NULL             -- JSON
 );
+CREATE TABLE IF NOT EXISTS fight_events (  -- wrestling and fight shows from TheSportsDB (see fightdb.py)
+    id TEXT PRIMARY KEY,           -- tsdb:<TheSportsDB event id>
+    promo TEXT NOT NULL,           -- fightdb.PROMOTIONS key
+    day TEXT NOT NULL,             -- the show's date where it's held (YYYY-MM-DD)
+    start INTEGER NOT NULL,
+    data TEXT NOT NULL             -- JSON
+);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS source_groups (   -- every group in the playlist, kept or not
     source_id INTEGER NOT NULL,

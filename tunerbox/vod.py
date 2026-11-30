@@ -147,6 +147,7 @@ def init():
 
 
 _names = []          # ([ids], [folded names]) for typo-tolerant search; emptied on any change
+_names_lock = threading.Lock()
 _tag_rank = {}       # tag -> how many titles have it (picks which version leads a search result)
 
 
@@ -821,10 +822,15 @@ def _matches(words, limit):
 
 def _fuzzy(qf, limit):
     """Typos ('charad', 'samurai' for 'Le Samouraï'): the closest names, from a list kept in memory."""
-    if not _names:
-        rows = db.rows(f"SELECT t.id, t.search {_FROM}")
-        _names.extend(([r["id"] for r in rows], [r["search"] or "" for r in rows]))
-    ids, names = _names
+    # one search at a time builds it: two at once each added theirs (four lists, so every search that
+    # got this far failed until a restart). The copy stays whole even if a change empties _names meanwhile.
+    with _names_lock:
+        cur = _names[:]
+        if len(cur) != 2:
+            rows = db.rows(f"SELECT t.id, t.search {_FROM}")
+            cur = [[r["id"] for r in rows], [r["search"] or "" for r in rows]]
+            _names[:] = cur
+    ids, names = cur
     # scored against the best-matching part of each name
     hits = process.extract(qf, names, scorer=fuzz.partial_ratio, score_cutoff=85, limit=limit * 3)
     # partial_ratio finds "me" inside "oppenheimer": a name much shorter than what was typed isn't a typo of it.
@@ -1282,12 +1288,12 @@ def peek(version_id, force=False, client="", again=False):
         from . import library
         return out() if library.measure_one(version_id) else failed("Couldn't read it from the NAS (see Setup › Log)")
     try:
-        connections.check(t["source_id"])                     # never at the cost of something playing
+        connections.check(t["source_id"], move=False)         # never at the cost of something playing
     except connections.Full:                                  # not remembered: tried again next time
         try:
             if not client or not config.get("vod_details_pause", True):
                 raise
-            connections.check(t["source_id"], client=client)  # free but for this screen's own stream?
+            connections.check(t["source_id"], client=client, move=False)  # free but for this screen's own stream?
         except connections.Full:
             return out(NO_CONNECTION)
         return {**out("This screen is using the playlist's connection"), "mine": True}
