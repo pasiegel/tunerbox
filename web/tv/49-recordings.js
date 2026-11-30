@@ -125,13 +125,58 @@ function dvAct(it) {
   } else {
     entries.push({ label: "Remove from list", act: del("?delete=1", "Removed") });
   }
+  if (it.rule_id && it.t !== "fail") entries.push({ label: "Series settings…", act: () => dvRetention(it, after) });
   if (it.rule_id && it.t !== "fail") entries.push({ label: `Stop recording new episodes of ${it.title}`, act: async () => {
     try { await api(`/api/rules/${it.rule_id}`, { method: "DELETE" }); toast(`Series recording cancelled: ${it.title}`); } catch (e) { toast(e.message); }
     after();
   } });
   entries.push({ label: "Close", act: closeDialog });
-  openDialog(it.title, `${it.number} ${it.channel_name || ""}\n${fmtDay(it.start)} ${fmtTime(it.start)} – ${fmtTime(it.stop)}${it.error ? "\n" + it.error : ""}`, entries);
+  const sub = `${it.number} ${it.channel_name || ""}\n${fmtDay(it.start)} ${fmtTime(it.start)} – ${fmtTime(it.stop)}`;
+  openDialog(it.title, sub + (it.error ? "\n" + it.error : ""), entries);
   $("dlg-img").classList.add("art"); recArt($("dlg-img"), it);
+  // how it's going (size so far, where from, the series rule), once the server says
+  if (["recording", "scheduled"].includes(it.status)) {
+    dvrStatus(it.number, it).then((info) => {
+      const txt = info && info.recording && info.recording.id === it.id ? dvrStatusText(info) : "";
+      if (txt && top() === "dialog" && dlg.entries === entries) $("dlg-sub").textContent = `${sub}\n\n${txt}`;
+    });
+  }
+}
+
+// ---- a series' retention: keep the newest N, delete watched ones after N days
+const DV_KEEP = [0, 1, 3, 5, 10, 20], DV_DAYS = [0, 1, 3, 7, 14, 30];
+async function dvRetention(it, after) {
+  let rule;
+  try { rule = (await api("/api/rules")).find((r) => r.id === it.rule_id); } catch (e) { toast(e.message); return; }
+  if (!rule) { toast("That series recording is gone"); after(); return; }
+  const keepTxt = (n) => (n ? `Keep the newest ${n}` : "Keep every episode");
+  const daysTxt = (n) => (n ? `Delete ${n} day${n === 1 ? "" : "s"} after watching` : "Keep after watching");
+  const save = (body) => async () => {
+    try {
+      const r = await api(`/api/rules/${rule.id}`, { method: "POST", body });
+      toast(r.deleted ? `Saved: ${r.deleted} old recording${r.deleted === 1 ? "" : "s"} deleted` : "Saved");
+    } catch (e) { toast(e.message); }
+    after();
+  };
+  // a setting that deletes recordings straight away asks first
+  const ask = (field, n) => async () => {
+    let gone = 0;
+    try { gone = (await api(`/api/rules/${rule.id}/retention?${field}=${n}`)).deleted || 0; } catch (_) { /* save without asking */ }
+    if (!gone) return save({ [field]: n })();
+    const s = gone === 1 ? "" : "s";
+    openDialog(`Delete ${gone} recording${s}?`, `${rule.title}: this deletes ${gone} recording${s} now, and they can't be got back.`, [
+      { label: `Delete ${gone} recording${s}`, act: save({ [field]: n }) },
+      { label: "Back", act: () => dvRetention(it, after) },
+    ]);
+  };
+  const pick = (title, vals, cur, txt, field) => () => openDialog(title, rule.title,
+    [...vals.map((n) => ({ label: `${n === (+cur || 0) ? "✓ " : ""}${txt(n)}`, act: ask(field, n) })),
+     { label: "Back", act: () => dvRetention(it, after) }]);
+  openDialog(`Series: ${rule.title}`, "Old recordings of this series are deleted by these settings.", [
+    { label: `${keepTxt(+rule.keep_last || 0)} ›`, act: pick("Keep episodes", DV_KEEP, rule.keep_last, keepTxt, "keep_last") },
+    { label: `${daysTxt(+rule.watched_days || 0)} ›`, act: pick("After watching", DV_DAYS, rule.watched_days, daysTxt, "watched_days") },
+    { label: "Close", act: closeDialog },
+  ]);
 }
 
 function dvrKey(k) {

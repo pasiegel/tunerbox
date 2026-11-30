@@ -161,60 +161,180 @@ async function pairDialog() {
 }
 $("dlg-list").addEventListener("click", (e) => { const li = e.target.closest("li"); if (li) dlg.entries[+li.dataset.i].act(); });
 
-function programDialog(ch, p) {
-  const sub = `${ch.number} ${ch.name}\n${fmtDay(p.start)} ${fmtTime(p.start)} – ${fmtTime(p.stop)}` + (p.subtitle ? `\n${p.subtitle}` : "");
+// what the DVR is doing with a show: {recording, rule} from the server, or null if it can't say
+async function dvrStatus(num, p) {
+  if (!dvrOn() || num == null) return null;
+  try {
+    const d = await api(`/api/recordings/for-program/${num}/${p.start}?stop=${p.stop}&title=${encodeURIComponent(p.title || "")}`);
+    return d && typeof d === "object" && "recording" in d ? d : null;
+  } catch (_) { return null; }
+}
+// why recording `id` failed ("" when it didn't, or the server can't say). /api/recordings: every TunerBox has it.
+async function recFailure(id) {
+  try {
+    const r = (await api("/api/recordings")).find((y) => y.id === id);
+    return r && r.status === "failed" ? (r.error || "the recording failed to start") : "";
+  } catch (_) { return ""; }
+}
+// what the DVR is doing with a show from its recording list, for when /api/recordings/for-program can't say:
+// "recording", "scheduled" or "". Needed for a show from /api/now (watching it, then Record), which has no `rec`.
+async function recListed(num, p) {
+  try {
+    const r = (await api("/api/recordings")).find((y) => y.number === num && ["recording", "scheduled"].includes(y.status)
+                                                    && y.start < p.stop && y.stop > p.start);
+    return r ? r.status : "";
+  } catch (_) { return ""; }
+}
+const fmtSize = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
+const fmtMins = (s) => { const m = Math.max(0, Math.round(s / 60)); return m >= 60 ? `${m / 60 | 0} h ${m % 60} min` : `${m} min`; };
+// the lines a dialog shows about it
+function dvrStatusText(info, n0 = now()) {
+  const r = info && info.recording, rule = info && info.rule, out = [];
+  if (r && r.status === "recording") {
+    const waiting = /^No connection free/.test(r.error || "");
+    out.push(`● RECORDING NOW${waiting ? " (waiting for a connection)" : ""} · until ${fmtTime(r.rec_stop)}, ${fmtMins(r.rec_stop - n0)} left`);
+    const more = [r.size ? `${fmtSize(r.size)} so far` : "", r.playlist ? `from ${r.playlist}` : ""].filter(Boolean);
+    if (more.length) out.push(more.join(" · "));
+    if (r.error) out.push(`⚠ ${r.error}`);
+  } else if (r && r.status === "scheduled") {
+    out.push(`⏺ Set to record · ${fmtDay(r.rec_start)} ${fmtTime(r.rec_start)} – ${fmtTime(r.rec_stop)}`
+      + ` (${fmtMins(r.start - r.rec_start)} early, ${fmtMins(r.rec_stop - r.stop)} late)`);
+    if (r.conflict) out.push(`⚠ CONFLICT: ${r.conflict}`);
+  } else if (r) {
+    out.push(`✓ Recorded${r.status === "cancelled" ? " (stopped early)" : ""}${r.size ? ` · ${fmtSize(r.size)}` : ""}`
+      + (r.watched ? " · watched" : r.position > 60 ? ` · stopped at ${fmtDur(r.position)}` : ""));
+    if (r.error) out.push(r.error);
+  }
+  if (rule) {
+    out.push(["Series recording", rule.number == null ? "any channel" : `channel ${rule.number}`, rule.new_only ? "new episodes only" : "",
+              rule.keep_last ? `keeps the newest ${rule.keep_last}` : "", rule.watched_days ? `deletes watched after ${rule.watched_days} day${rule.watched_days === 1 ? "" : "s"}` : ""]
+      .filter(Boolean).join(" · "));
+  }
+  return out.join("\n");
+}
+
+// a show's dialog (OK on it in the guide or search): watch it, catch-up, On Demand, a reminder, favorites,
+// and "Recording settings ›" into recordDialog
+async function programDialog(ch, p) {
   const n0 = now();
+  const sub = `${ch.number} ${ch.name}\n${fmtDay(p.start)} ${fmtTime(p.start)} – ${fmtTime(p.stop)}` + (p.subtitle ? `\n${p.subtitle}` : "");
   const entries = [];
   const ended = p.stop <= n0, cu = cuAvailable(ch, p, n0);
   if (p.start <= n0 && n0 < p.stop) entries.push({ label: "Watch now", act: () => { closeDialog(); G.close(); closeHome(); tune(S.byNum.get(ch.number)); } });
   if (cu) entries.push({ label: ended ? "↺ Watch (catch-up)" : "↺ Start over (from the beginning)", act: () => playCatchup(ch, p) });
-  const rec = async (body, msg) => {
-    try {
-      const r = await api("/api/recordings", { method: "POST", body: { number: ch.number, start: p.start, ...body } });
-      const clash = (r && r.conflicts) || [];
-      if (clash.length) toast(`${msg}. ⚠ ${clash.length > 1 ? `${clash.length} recordings won't get a connection. ` : ""}${clash[0]}`, 8000);
-      else toast(msg);
-    }
-    catch (e) { toast(`Can't record: ${e.message}`); }
-    closeDialog(); G.forget(ch.number); if (top() === "guide") G.render();
-  };
   if (p.start > n0) {
     entries.push(findReminder(ch.number, p.start)
       ? { label: "🔕 Cancel reminder", act: () => { closeDialog(); toggleReminder(ch, p); } }
       : { label: "🔔 Remind me when it starts", act: () => { closeDialog(); toggleReminder(ch, p); } });
   }
-  if (ended) {
-    // already aired: no recording or reminder to set
-  } else if (p.rec) {
-    entries.push({ label: "Cancel this recording", act: async () => {
-      const recs = await api("/api/recordings");
-      const r = recs.find((x) => x.number === ch.number && x.start === p.start);
-      if (r) await api(`/api/recordings/${r.id}`, { method: "DELETE" });
-      toast("Recording cancelled"); closeDialog(); G.forget(ch.number); if (top() === "guide") G.render();
-    } });
-  } else if (dvrOn()) {
-    entries.push({ label: "Record this episode", act: () => rec({}, `Recording scheduled: ${p.title}`) });
-  }
-  if (dvrOn() && !ended) {
-    entries.push({ label: "Record series (this channel)", act: () => rec({ series: true }, `Series recording set: ${p.title}`) });
-    entries.push({ label: "Record series (new episodes, any channel)", act: () => rec({ series: true, new_only: true, any_channel: true }, `Series recording set: ${p.title}`) });
-  }
+  // "Recording settings ›" with what the DVR has for the show beside it: the guide's `rec` at first, then the
+  // server's answer once it comes (so the dialog opens at once)
+  const recSt = (status, rule) => ({ recording: "● Recording now", scheduled: "Set to record", done: "Recorded", cancelled: "Recorded" }[status] || (rule ? "Series" : ""));
+  const recEntry = { label: "⏺ Recording settings ›", right: esc(recSt(p.rec)), act: () => recordDialog(ch, p, () => programDialog(ch, p)) };
+  if (dvrOn() && !ended) entries.push(recEntry);
   entries.push({ label: S.favs.has(ch.number) ? `Remove ${ch.number} ${ch.name} from Favorites` : `★ Add ${ch.number} ${ch.name} to Favorites`,
                  act: () => { closeDialog(); toggleFav(ch); } });
   entries.push({ label: "Close", act: closeDialog });
   const gone = ended && !cu ? `\nThis show has ended${ch.catchup ? " and is no longer in the channel's archive" : ""}` : "";
   openDialog(p.title, sub + gone, entries);
   $("dlg-img").classList.add("art"); showArt($("dlg-img"), ch.number, p);
+  const selected = () => Math.max(0, [...$("dlg-list").children].findIndex((li) => li.classList.contains("sel")));
   // the same movie or episode in On Demand: added under Watch now / Start over once the server finds it
   odForProgram(ch, p).then((m) => {
     const add = odProgramEntries(m, p);
     if (!add.length || top() !== "dialog" || dlg.entries !== entries) return;
-    const lis = [...$("dlg-list").children], sel = Math.max(0, lis.findIndex((li) => li.classList.contains("sel")));
-    const at = entries.findIndex((e) => !/^(Watch now|↺ )/.test(e.label));
+    const sel = selected(), at = entries.findIndex((e) => !/^(Watch now|↺ )/.test(e.label));
     entries.splice(at < 0 ? 0 : at, 0, ...add);
     fillList($("dlg-list"), entries, sel >= at && at >= 0 ? sel + add.length : sel);
     if (gone && !m.show) $("dlg-sub").textContent = sub + "\nThis show has ended, but it's in On Demand";
   });
+  const info = await dvrStatus(ch.number, p);
+  if (!info || top() !== "dialog" || dlg.entries !== entries) return;
+  const r = info.recording;
+  recEntry.right = esc(recSt(r && r.status, info.rule));
+  let sel = selected();
+  if (!entries.includes(recEntry)) {          // an ended show: only when there's a recording of it to play
+    if (!r || r.status === "scheduled") return;
+    const at = entries.length - 2;            // before Favorites and Close
+    entries.splice(at, 0, recEntry);
+    if (sel >= at) sel++;
+  }
+  fillList($("dlg-list"), entries, sel);
+}
+
+// a show's recording settings (Record, R, or "Recording settings ›" in its dialog): what the DVR has for it
+// and what can be done about it, nothing else. `back`: where Back goes (the show's dialog), else it closes.
+async function recordDialog(ch, p, back) {
+  const n0 = now();
+  const info = await dvrStatus(ch.number, p);
+  if (!info && dvrOn() && !p.rec) p = { ...p, rec: await recListed(ch.number, p) };
+  const r = info ? info.recording : null, rule = info ? info.rule : null;
+  const recLines = info ? dvrStatusText(info, n0) : "";
+  const sub = `${ch.number} ${ch.name}\n${fmtDay(p.start)} ${fmtTime(p.start)} – ${fmtTime(p.stop)}` + (p.subtitle ? `\n${p.subtitle}` : "")
+    + (recLines ? `\n\n${recLines}` : "");
+  const ended = p.stop <= n0;
+  // a movie (its guide category says Movie or Film, as for the guide's Movies filter): one recording, no series.
+  // The guide sends `genre`; Record while watching gets the show from /api/now, which has only `category`.
+  const movie = p.genre === "movies" || /movie|film/i.test(p.category || "");
+  const redraw = () => { closeDialog(); G.forget(ch.number); if (top() === "guide") G.render(); };
+  const rec = async (body, msg) => {
+    try {
+      const x = await api("/api/recordings", { method: "POST", body: { number: ch.number, start: p.start, ...body } });
+      const clash = (x && x.conflicts) || [];
+      // a show that's on now starts recording at once, and can fail at once (no stream mapped, disk full):
+      // say so, rather than "scheduled" for a recording the guide and this dialog then leave out
+      const failed = x && x.id && p.start <= now() ? await recFailure(x.id) : "";
+      if (failed) toast(`Couldn't record ${p.title}: ${failed}`, 8000);
+      else if (clash.length) toast(`${msg}. ⚠ ${clash.length > 1 ? `${clash.length} recordings won't get a connection. ` : ""}${clash[0]}`, 8000);
+      else toast(msg);
+    }
+    catch (e) { toast(`Can't record: ${e.message}`); }
+    redraw();
+  };
+  const stop = (id, msg) => async () => {
+    try { await api(`/api/recordings/${id}`, { method: "DELETE" }); toast(msg); } catch (e) { toast(e.message); }
+    redraw();
+  };
+  const entries = [];
+  if (r && ["done", "cancelled"].includes(r.status)) {
+    entries.push({ label: r.position > 60 && !r.watched ? `▶ Resume the recording from ${fmtDur(r.position)}` : "▶ Play the recording",
+                   act: () => { closeDialog(); G.close(); closeHome(); playRecording(r, r.watched ? 0 : r.position); } });
+  }
+  if (ended) {
+    // already aired: nothing to record
+  } else if (r && r.status === "recording") {
+    entries.push({ label: "■ Stop recording (keep what's recorded)", act: stop(r.id, `Recording stopped: ${p.title}`) });
+  } else if (r && r.status === "scheduled") {
+    entries.push({ label: "Cancel this recording", act: stop(r.id, "Recording cancelled") });
+  } else if (!info && p.rec) {            // couldn't ask the server: what the guide says
+    entries.push({ label: "Cancel this recording", act: async () => {
+      const recs = await api("/api/recordings");
+      const x = recs.find((y) => y.number === ch.number && ["recording", "scheduled"].includes(y.status)
+                               && y.start < p.stop && y.stop > p.start);
+      if (x) await api(`/api/recordings/${x.id}`, { method: "DELETE" });
+      toast("Recording cancelled"); redraw();
+    } });
+  } else if (!(r && r.status === "done")) {
+    // stopped earlier while it's still on: the server adds the rest to what it has (dvr.record_program)
+    entries.push(r && r.status === "cancelled"
+      ? { label: "⏺ Resume recording (adds to what's recorded)", act: () => rec({}, `Recording resumed: ${p.title}`) }
+      : { label: movie ? "Record this movie" : "Record this episode", act: () => rec({}, `Recording scheduled: ${p.title}`) });
+  }
+  if (rule) {
+    entries.push({ label: "Series settings…", act: () => dvRetention({ rule_id: rule.id }, redraw) });
+    entries.push({ label: `Stop recording new episodes of ${rule.title}`, act: async () => {
+      try { await api(`/api/rules/${rule.id}`, { method: "DELETE" }); toast(`Series recording cancelled: ${rule.title}`); } catch (e) { toast(e.message); }
+      redraw();
+    } });
+  } else if (!ended && !movie) {
+    entries.push({ label: "Record series (this channel)", act: () => rec({ series: true }, `Series recording set: ${p.title}`) });
+    entries.push({ label: "Record series (new episodes, any channel)", act: () => rec({ series: true, new_only: true, any_channel: true }, `Series recording set: ${p.title}`) });
+  }
+  if (!entries.length) { toast(ended ? "This show has ended: there's nothing to record" : "Nothing to record"); return; }
+  entries.push(back ? { label: "Back", act: back } : { label: "Close", act: closeDialog });
+  openDialog(`⏺ ${p.title}`, sub, entries);
+  if (back) dlg.back = back;
+  $("dlg-img").classList.add("art"); showArt($("dlg-img"), ch.number, p);
 }
 
 // menu, in groups: { head } entries are the group titles ("" = just a dividing line), skipped by the highlight.

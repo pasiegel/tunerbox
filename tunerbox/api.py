@@ -1495,12 +1495,14 @@ def api_tuner_stop(request: Request, id: str = Body(..., embed=True)):
 # ------------------------------------------------------------------ DVR
 @app.get("/api/recordings")
 def api_recordings():
-    """Every recording; `conflict` says why an upcoming one won't get a connection ("" when it will)."""
+    """Every recording; `conflict` says why an upcoming one won't get a connection ("" when it will), and
+    `size` is its bytes on disk (so far, while recording; 0 with no file)."""
     rows = db.rows("SELECT * FROM recordings ORDER BY CASE status WHEN 'recording' THEN 0 WHEN 'scheduled' THEN 1 ELSE 2 END, "
                    "CASE WHEN status IN ('scheduled','recording') THEN start ELSE -start END")
     clash = dvr.conflicts()
     for r in rows:
         r["conflict"] = clash.get(r["id"], "") if r["status"] == "scheduled" else ""
+        r["size"] = dvr.file_size(r)
     return rows
 
 
@@ -1520,15 +1522,23 @@ def api_record(number: int = Body(...), start: int = Body(...), series: bool = B
         if not p:
             raise HTTPException(400, "No guide data for that program")
         rid = dvr.add_rule(p["title"], None if any_channel else number, new_only)
-        dvr.schedule_program(number, start)
+        dvr.record_program(number, start)
         ids = [r["id"] for r in db.rows("SELECT id FROM recordings WHERE status='scheduled' AND (rule_id=? OR (number=? AND start=?))",
                                         (rid, number, p["start"]))]
         return {"ok": True, "conflicts": _clashes(ids)}
-    rec = dvr.schedule_program(number, start)
+    rec = dvr.record_program(number, start)
     if not rec:
         raise HTTPException(400, "No guide data for that program")
     dvr.tick()
     return {**rec, "conflicts": _clashes([rec["id"]])}
+
+
+@app.get("/api/recordings/for-program/{number}/{start}")
+def api_rec_for_program(number: int, start: int, stop: int = 0, title: str = ""):
+    """What the DVR is doing with one show (the TV's Record dialog): {"recording", "rule"}, each null when
+    there's none. The recording has `size` (bytes so far), `playlist` (where it's recording from),
+    `rec_start` / `rec_stop` (with the padding) and `conflict`."""
+    return dvr.for_program(number, start, stop or None, title)
 
 
 @app.post("/api/recordings/manual")
@@ -1583,6 +1593,27 @@ def api_rec_file(rid: int):
 @app.get("/api/rules")
 def api_rules():
     return db.rows("SELECT * FROM rules ORDER BY title")
+
+
+@app.post("/api/rules/{rid}")
+def api_rule_retention(rid: int, keep_last: int | None = Body(None), watched_days: int | None = Body(None)):
+    """A series rule's retention: keep the newest `keep_last` recordings, delete watched ones after
+    `watched_days` days (0 = no limit; a field left out is unchanged). Returns the rule and how many
+    recordings were deleted straight away."""
+    if not db.one("SELECT id FROM rules WHERE id=?", (rid,)):
+        raise HTTPException(404, "No such series recording")
+    gone = dvr.set_retention(rid, keep_last, watched_days)
+    return {**db.one("SELECT * FROM rules WHERE id=?", (rid,)), "deleted": gone}
+
+
+@app.get("/api/rules/{rid}/retention")
+def api_rule_retention_preview(rid: int, keep_last: int | None = None, watched_days: int | None = None):
+    """How many recordings POST /api/rules/{rid} with these settings would delete straight away
+    ({"deleted": n}); nothing is changed. Setup and the TV ask before deleting any."""
+    n = dvr.retention_preview(rid, keep_last, watched_days)
+    if n is None:
+        raise HTTPException(404, "No such series recording")
+    return {"deleted": n}
 
 
 @app.delete("/api/rules/{rid}")
