@@ -231,7 +231,9 @@ const G = {
         const pre = p.start < this.win ? "&#9664; " : "";
         const post = p.stop > this.win + this.span ? " &#9654;" : "";
         const title = p.empty && !ch.epg ? ch.name : p.title + (p.matchup ? ": " + p.matchup : "");
-        const dot = (p.rec ? '<span class="dot">&#9679;</span>' : (p.series ? '<span class="dot">&#9679;&#9679;</span>' : ""))
+        const dot = (recNow(p, n0) ? '<span class="rec-now" title="Recording now"><i>&#9679;</i> REC</span>'
+                     : p.rec ? '<span class="dot" title="Set to record">&#9679;</span>'
+                     : (p.series ? '<span class="dot">&#9679;&#9679;</span>' : ""))
           + (cu ? '<span class="cu-i" title="Catch-up">&#8634;</span>' : "");
         html += `<div class="${c}" data-i="${i}" data-s="${p.start}" style="left:${(l - this.win) / this.span * 100}%;width:${(r - l) / this.span * 100}%">`
           + `${dot}<span class="t">${pre}${esc(title)}${post}</span></div>`;
@@ -344,7 +346,7 @@ const G = {
     if (!dvrOn()) { toast(DVR_OFF, 5000); return; }
     const p = this.selected(); const ch = this.ch(this.row);
     if (!p || p.empty) { toast("No guide information to record"); return; }
-    programDialog(ch, p);
+    recordDialog(ch, p);
   },
 };
 

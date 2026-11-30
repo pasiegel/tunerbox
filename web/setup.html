@@ -185,9 +185,11 @@
   <!-- dvr -->
   <section id="tab-dvr" class="hidden">
     <h3>Recordings</h3>
-    <table class="grid"><thead><tr><th>Status</th><th>Program</th><th>Ch</th><th>When</th><th></th></tr></thead><tbody id="rec-body"></tbody></table>
+    <p id="rec-sum" class="muted small"></p>
+    <div id="rec-body"></div>
     <h3>Series recordings</h3>
-    <table class="grid"><thead><tr><th>Title</th><th>Channel</th><th>New only</th><th></th></tr></thead><tbody id="rule-body"></tbody></table>
+    <table class="grid"><thead><tr><th>Title</th><th>Channel</th><th>New only</th><th>Keep</th><th>Delete watched</th><th></th></tr></thead><tbody id="rule-body"></tbody></table>
+    <p class="muted small"><b>Keep</b> deletes a series' oldest recordings once it has more than that many. <b>Delete watched</b> deletes a recording that many days after it was watched to the end. Both are checked every hour and after each new recording; a recording played in the last hour is left alone. A change that deletes recordings straight away asks first.</p>
   </section>
 
   <!-- tuners in use -->

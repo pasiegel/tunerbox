@@ -126,7 +126,9 @@ CREATE TABLE IF NOT EXISTS rules (
     title TEXT NOT NULL,
     number INTEGER,                -- NULL = any channel
     new_only INTEGER DEFAULT 0,
-    created INTEGER DEFAULT 0
+    created INTEGER DEFAULT 0,
+    keep_last INTEGER DEFAULT 0,   -- keep only the newest N recordings (0 = all)
+    watched_days INTEGER DEFAULT 0 -- delete watched recordings after N days (0 = never)
 );
 CREATE TABLE IF NOT EXISTS reminders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -221,6 +223,8 @@ MIGRATIONS = [
     lambda c: _add_column(c, "streams", "archive_days", "INTEGER DEFAULT 0"),    # 1.9: catch-up days (0 = none)
     lambda c: _add_column(c, "streams", "catchup", "TEXT DEFAULT ''"),           # 1.9: an M3U channel's catch-up rule
     lambda c: _add_column(c, "sources", "priority", "INTEGER DEFAULT 0"),        # playlist order (ties go to the first)
+    lambda c: _add_column(c, "rules", "keep_last", "INTEGER DEFAULT 0"),         # DVR: keep the newest N (0 = all)
+    lambda c: _add_column(c, "rules", "watched_days", "INTEGER DEFAULT 0"),      # DVR: delete watched after N days
 ]
 
 

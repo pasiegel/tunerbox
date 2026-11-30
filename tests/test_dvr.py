@@ -1,7 +1,17 @@
 import time
 from pathlib import Path
 
+import pytest
+
 from tunerbox import db, dvr, guide
+
+
+@pytest.fixture(autouse=True)
+def _no_length_probe(monkeypatch):
+    """Finishing a recording measures its file with ffmpeg; tests that fake subprocess.run (shared with media)
+    would feed that a fake result. The tests about lengths set their own."""
+    monkeypatch.setattr(dvr.media, "probe", lambda p: (0.0, False, False))
+    monkeypatch.setattr(dvr, "_unreadable", {})
 
 
 def test_file_names_keep_dots_in_titles():
@@ -84,6 +94,53 @@ def test_recover_salvages_interrupted_recordings(tmp_path, monkeypatch):
     assert db.one("SELECT status FROM recordings WHERE id=?", (lost,))["status"] == "failed"
 
 
+def test_finished_recording_stores_its_real_length(tmp_path, monkeypatch):
+    """Stopped after 7 minutes of a 30-minute slot: the length is what the file plays, not the slot."""
+    monkeypatch.setattr(dvr.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 1})())   # remux fails: keeps the .ts
+    probed = []
+    monkeypatch.setattr(dvr.media, "probe", lambda p: probed.append(p) or (421.6, True, True))
+    base = tmp_path / "Show"
+    dvr._ext(base, ".ts").write_bytes(b"x" * (dvr.MIN_KEEP + 1))
+    rid = _rec()
+    dvr._finish_file(rid, base, cancelled=True)
+    assert probed == [str(dvr._ext(base, ".ts"))]
+    assert db.one("SELECT status, duration FROM recordings WHERE id=?", (rid,)) == {"status": "cancelled", "duration": 422}
+
+
+def test_older_recordings_are_measured_once(tmp_path, monkeypatch):
+    lengths = {"a.mp4": 420.0, "b.mp4": 0.0}                       # b: ffmpeg can't read it
+    probed = []
+    monkeypatch.setattr(dvr.media, "probe", lambda p: probed.append(Path(p).name) or (lengths[Path(p).name], True, True))
+    for f in lengths:
+        (tmp_path / f).write_bytes(b"x")
+    a, b = _rec("done", str(tmp_path / "a.mp4")), _rec("done", str(tmp_path / "b.mp4"))
+    gone = _rec("done", str(tmp_path / "missing.mp4"))
+    played = _rec("done", str(tmp_path / "a.mp4"))
+    db.run("UPDATE recordings SET duration=1800 WHERE id=?", (played,))   # already known: left alone
+    _rec("scheduled")
+    dvr.measure_missing()
+    assert sorted(probed) == ["a.mp4", "b.mp4"]
+    got = {r["id"]: r["duration"] for r in db.rows("SELECT id, duration FROM recordings")}
+    assert (got[a], got[b], got[gone], got[played]) == (420, 0, 0, 1800)
+    probed.clear()
+    dvr.measure_missing()
+    assert probed == []                                            # b isn't tried again every hour
+    (tmp_path / "b.mp4").write_bytes(b"xy")                        # ...until its file changes
+    lengths["b.mp4"] = 300.0
+    dvr.measure_missing()
+    assert probed == ["b.mp4"]
+    assert db.one("SELECT duration FROM recordings WHERE id=?", (b,))["duration"] == 300
+
+
+def test_progress_without_a_length_keeps_the_measured_one():
+    rid = _rec("done", "/rec/x.mp4")
+    db.run("UPDATE recordings SET duration=420 WHERE id=?", (rid,))
+    dvr.progress(rid, 100, 0)
+    assert db.one("SELECT position, duration, watched FROM recordings WHERE id=?", (rid,)) == {"position": 100, "duration": 420, "watched": 0}
+    dvr.progress(rid, 400, 0)                                     # near the end of the real length: watched
+    assert db.one("SELECT watched FROM recordings WHERE id=?", (rid,))["watched"] == 1
+
+
 def test_not_started_when_disk_is_full(monkeypatch):
     _channel_with_guide([])
     monkeypatch.setattr(dvr, "_free_bytes", lambda: 100_000_000)
@@ -157,6 +214,20 @@ def test_recordings_api_reports_conflicts():
     second = _sched(9, "Movie", 0)
     rows = {r["id"]: r for r in TestClient(api.app).get("/api/recordings").json()}
     assert rows[second]["conflict"] and not [r for i, r in rows.items() if i != second and r["conflict"]]
+
+
+def test_recordings_api_reports_file_sizes(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from tunerbox import api
+    done, live, gone, upcoming = (_sched(8 + i, f"Show {i}", -3 + i) for i in range(4))
+    (tmp_path / "done.mp4").write_bytes(b"x" * 1234)
+    (tmp_path / "live.ts").write_bytes(b"x" * 99)                  # still capturing: the .ts beside the .mp4 name
+    db.run("UPDATE recordings SET status='done', file=? WHERE id=?", (str(tmp_path / "done.mp4"), done))
+    db.run("UPDATE recordings SET status='recording', file=? WHERE id=?", (str(tmp_path / "live.mp4"), live))
+    db.run("UPDATE recordings SET status='done', file=? WHERE id=?", (str(tmp_path / "missing.mp4"), gone))
+    rows = {r["id"]: r for r in TestClient(api.app).get("/api/recordings").json()}
+    assert [rows[i]["size"] for i in (done, live, gone, upcoming)] == [1234, 99, 0, 0]
 
 
 def test_recording_waits_for_a_connection_then_gives_up_when_cancelled(monkeypatch, tmp_path):
@@ -260,3 +331,158 @@ def test_home_coming_up_shows_conflicts():
     second = _sched(9, "Movie", 0)
     coming = {x["id"]: x for x in home.overview()["coming"]}
     assert coming[second]["conflict"] and not [x for i, x in coming.items() if i != second and x["conflict"]]
+
+
+# ------------------------------------------------------------------ retention
+def _series(tmp_path, n, keep_last=0, watched_days=0):
+    """A series rule with `n` finished recordings (oldest first), each with a file. Returns (rule id, [ids])."""
+    rid = db.run("INSERT INTO rules(title, number, keep_last, watched_days) VALUES ('Show', 8, ?, ?)", (keep_last, watched_days))
+    ids = []
+    for i in range(n):
+        f = tmp_path / "Show" / f"Show {i}.mp4"
+        f.parent.mkdir(exist_ok=True)
+        f.write_bytes(b"x")
+        start = next(_starts)
+        ids.append(db.run("""INSERT INTO recordings(number, title, subtitle, start, stop, status, file, rule_id)
+                             VALUES (8, 'Show', ?, ?, ?, 'done', ?, ?)""", (f"Ep {i}", start, start + 5, str(f), rid)))
+    return rid, ids
+
+
+def _left(rid):
+    return [r["subtitle"] for r in db.rows("SELECT subtitle FROM recordings WHERE rule_id=? ORDER BY start", (rid,))]
+
+
+def test_keep_last_deletes_the_oldest_and_their_files(tmp_path):
+    rid, ids = _series(tmp_path, 5, keep_last=2)
+    files = [db.one("SELECT file FROM recordings WHERE id=?", (i,))["file"] for i in ids]
+    assert dvr.prune() == 3
+    assert _left(rid) == ["Ep 3", "Ep 4"]
+    assert [Path(f).exists() for f in files] == [False, False, False, True, True]
+    assert dvr.prune() == 0
+
+
+def test_no_retention_keeps_everything(tmp_path):
+    rid, _ = _series(tmp_path, 4)
+    assert dvr.prune() == 0
+    assert len(_left(rid)) == 4
+
+
+def test_scheduled_and_failed_recordings_are_not_counted_or_deleted(tmp_path):
+    rid, _ = _series(tmp_path, 2, keep_last=1)
+    db.run("INSERT INTO recordings(number, title, start, stop, status, rule_id) VALUES (8, 'Show', ?, ?, 'scheduled', ?)",
+           (10**7, 10**7 + 5, rid))
+    db.run("INSERT INTO recordings(number, title, start, stop, status, rule_id) VALUES (8, 'Show', ?, ?, 'failed', ?)",
+           (10**7 + 10, 10**7 + 15, rid))
+    assert dvr.prune() == 1
+    left = db.rows("SELECT status, subtitle FROM recordings WHERE rule_id=? ORDER BY start", (rid,))
+    assert [(r["status"], r["subtitle"]) for r in left] == [("done", "Ep 1"), ("scheduled", None), ("failed", None)]
+
+
+def test_watched_recordings_go_after_the_days_set(tmp_path):
+    rid, ids = _series(tmp_path, 3, watched_days=7)
+    now = int(time.time())
+    db.run("UPDATE recordings SET watched=1, watched_at=? WHERE id=?", (now - 8 * 86400, ids[0]))  # watched 8 days ago
+    db.run("UPDATE recordings SET watched=1, watched_at=? WHERE id=?", (now - 2 * 86400, ids[1]))  # 2 days ago
+    db.run("UPDATE recordings SET watched=0, watched_at=? WHERE id=?", (now - 30 * 86400, ids[2]))  # started, not finished
+    assert dvr.prune() == 1
+    assert _left(rid) == ["Ep 1", "Ep 2"]
+
+
+def test_a_recording_being_played_is_left_alone(tmp_path):
+    rid, ids = _series(tmp_path, 3, keep_last=1)
+    db.run("UPDATE recordings SET position=60, watched_at=? WHERE id=?", (int(time.time()) - 30, ids[0]))
+    assert dvr.prune() == 1
+    assert _left(rid) == ["Ep 0", "Ep 2"]
+
+
+def test_the_show_folder_goes_with_its_last_recording(tmp_path, monkeypatch):
+    monkeypatch.setattr(dvr, "rec_dir", lambda: tmp_path)
+    rid, _ = _series(tmp_path, 2, watched_days=1)
+    db.run("UPDATE recordings SET watched=1, watched_at=1 WHERE rule_id=?", (rid,))
+    assert dvr.prune() == 2
+    assert not (tmp_path / "Show").exists() and tmp_path.exists()
+
+
+def test_a_finished_series_recording_prunes_its_rule(tmp_path, monkeypatch):
+    import subprocess
+    monkeypatch.setattr(dvr.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1))  # no ffmpeg: keeps the .ts
+    rid, _ = _series(tmp_path, 2, keep_last=2)
+    start = next(_starts) + 10**6
+    new = db.run("INSERT INTO recordings(number, title, subtitle, start, stop, status, rule_id) VALUES (8, 'Show', 'Ep 2', ?, ?, 'recording', ?)",
+                 (start, start + 5, rid))
+    (tmp_path / "Show - Ep 2.ts").write_bytes(b"x" * (dvr.MIN_KEEP + 1))
+    dvr._finish_file(new, tmp_path / "Show - Ep 2")
+    assert _left(rid) == ["Ep 1", "Ep 2"]
+
+
+def test_retention_api_saves_and_prunes(tmp_path):
+    from fastapi.testclient import TestClient
+    from tunerbox import api
+    rid, _ = _series(tmp_path, 4)
+    c = TestClient(api.app)
+    r = c.post(f"/api/rules/{rid}", json={"keep_last": 3})
+    assert r.status_code == 200 and r.json()["deleted"] == 1 and r.json()["keep_last"] == 3
+    r = c.post(f"/api/rules/{rid}", json={"watched_days": 7})          # keep_last left as it was
+    assert r.json()["keep_last"] == 3 and r.json()["watched_days"] == 7
+    assert {"keep_last": 3, "watched_days": 7}.items() <= c.get("/api/rules").json()[0].items()
+    assert c.post("/api/rules/9999", json={"keep_last": 1}).status_code == 404
+
+
+def test_retention_preview_counts_without_deleting(tmp_path):
+    from fastapi.testclient import TestClient
+    from tunerbox import api
+    rid, ids = _series(tmp_path, 4, keep_last=3)
+    db.run("UPDATE recordings SET watched=1, watched_at=1 WHERE id=?", (ids[3],))     # the newest, watched long ago
+    c = TestClient(api.app)
+    assert c.get(f"/api/rules/{rid}/retention", params={"keep_last": 1}).json() == {"deleted": 3}
+    assert c.get(f"/api/rules/{rid}/retention", params={"watched_days": 7}).json() == {"deleted": 2}  # + keep_last 3's one
+    assert c.get(f"/api/rules/{rid}/retention").json() == {"deleted": 1}                # as it's set now
+    assert len(_left(rid)) == 4                                                        # nothing deleted
+    assert db.one("SELECT keep_last, watched_days FROM rules WHERE id=?", (rid,)) == {"keep_last": 3, "watched_days": 0}
+    assert c.get("/api/rules/9999/retention").status_code == 404
+
+
+# ------------------------------------------------------------------ what's recorded for a program (the TV's Record dialog)
+def test_for_program_says_what_is_recording(tmp_path):
+    from fastapi.testclient import TestClient
+    from tunerbox import api
+    sid = db.run("INSERT INTO sources(name, type, url) VALUES ('Provider', 'm3u', 'http://x')")
+    rid = db.run("INSERT INTO rules(title, number, new_only, keep_last) VALUES ('Show', 8, 1, 5)")
+    now = int(time.time())
+    base = tmp_path / "Show - Pilot"
+    (tmp_path / "Show - Pilot.ts").write_bytes(b"x" * 3000)
+    rec = db.run("""INSERT INTO recordings(number, title, subtitle, start, stop, status, file, rule_id)
+                    VALUES (8, 'Show', 'Pilot', ?, ?, 'recording', ?, ?)""", (now - 600, now + 1200, str(base) + ".mp4", rid))
+
+    class Sub:
+        class tuner:
+            source_id = sid
+    dvr._active[rec] = Sub()
+    try:
+        d = TestClient(api.app).get(f"/api/recordings/for-program/8/{now - 600}", params={"stop": now + 1200, "title": "Show"}).json()
+    finally:
+        dvr._active.pop(rec, None)
+    r = d["recording"]
+    assert (r["id"], r["status"], r["size"], r["playlist"]) == (rec, "recording", 3000, "Provider")
+    assert r["rec_stop"] == now + 1200 + 180 and r["rec_start"] == now - 600 - 60
+    assert (d["rule"]["id"], d["rule"]["keep_last"], d["rule"]["new_only"]) == (rid, 5, 1)
+
+
+def test_for_program_finds_an_overlapping_manual_recording_and_a_rule_with_no_recording():
+    now = int(time.time())
+    rec = db.run("INSERT INTO recordings(number, title, start, stop, status) VALUES (8, '8 manual', ?, ?, 'scheduled')",
+                 (now + 600, now + 4000))
+    assert dvr.for_program(8, now, now + 3600, "News")["recording"]["id"] == rec      # starts partway through the show
+    assert dvr.for_program(8, now, None, "News")["recording"] is None                 # no stop: only the exact start
+    assert dvr.for_program(9, now, now + 3600, "News") == {"recording": None, "rule": None}
+    rid = db.run("INSERT INTO rules(title, number) VALUES ('news', NULL)")
+    assert dvr.for_program(9, now, now + 3600, "News")["rule"]["id"] == rid          # any-channel rule, any case
+
+
+def test_for_program_leaves_out_failed_and_fileless_recordings():
+    now = int(time.time())
+    db.run("INSERT INTO recordings(number, title, start, stop, status, error) VALUES (8, 'Show', ?, ?, 'failed', 'No data')",
+           (now, now + 1800))
+    db.run("INSERT INTO recordings(number, title, start, stop, status) VALUES (8, 'Show', ?, ?, 'cancelled')",
+           (now + 1, now + 1800))
+    assert dvr.for_program(8, now, now + 1800, "Show")["recording"] is None
