@@ -2,9 +2,9 @@
 // One screen with what you'd want first. Live TV keeps playing in the corner with the highlighted tile's
 // details beside it, then rows: shortcuts, favorites on now, your teams' games on now, Continue Watching (On Demand and recordings),
 // what's new in My Library,
-// sports on now, recent channels, new recordings and what's coming up. Everything comes from one request
-// (/api/home). It opens when the TV turns on (Menu turns that off for this screen) and with the Home button.
-const HM = { rows: [], r: 1, cols: {}, seq: 0, timer: null, state: "loading" };   // state: loading | ok | error
+// sports on now, recent channels, new recordings and what's coming up. Sports loads after the other rows.
+// It opens when the TV turns on (Menu turns that off for this screen) and with the Home button.
+const HM = { rows: [], r: 1, cols: {}, seq: 0, timer: null, state: "loading", data: null, sportsPending: false };   // state: loading | ok | error
 const HM_RECENT = 12;
 const homeEnabled = () => S.settings.home_screen !== false;          // Setup › Settings › Screens
 const homeAtStart = () => homeEnabled() && localStorage.getItem("tb.homeStart") !== "0";
@@ -93,15 +93,8 @@ function closeHome() {
   $("home").classList.add("hidden");
   if (top() !== "guide" && top() !== "od") video.classList.remove("pip");
 }
-// fetch and redraw, staying on the same tile (or, the first time, on the first row with something in it)
-async function homeLoad(first) {
-  const seq = ++HM.seq;
-  let d;
-  try { d = await api(`/api/home?recent=${recentNums().join(",")}`); } catch (_) {
-    if (seq !== HM.seq || !S.layer.includes("home") || HM.state === "ok") return;    // keep what's shown
-    HM.state = "error"; homeRender(); return;
-  }
-  if (seq !== HM.seq || !S.layer.includes("home")) return;
+function homeApply(d, first) {
+  HM.data = d;
   HM.state = "ok";
   // Recordings turned on or off in Setup since this screen loaded its settings (older servers don't send it)
   if (typeof d.dvr === "boolean" && d.dvr !== dvrOn()) { S.settings.dvr_enabled = d.dvr; homeButton(); }
@@ -115,6 +108,45 @@ async function homeLoad(first) {
     if (i >= 0) HM.cols[HM.rows[HM.r].id] = i;
   }
   homeRender();
+}
+
+// Fetch the main rows first; keep the prior sports and scores until their refresh finishes.
+async function homeLoad(first) {
+  const seq = ++HM.seq;
+  let d;
+  try { d = await api(`/api/home?recent=${recentNums().join(",")}&include_sports=false`); } catch (_) {
+    if (seq !== HM.seq || !S.layer.includes("home") || HM.state === "ok") return;
+    HM.state = "error"; homeRender(); return;
+  }
+  if (seq !== HM.seq || !S.layer.includes("home")) return;
+  HM.sportsPending = d.sports_pending === true;
+  if (HM.sportsPending && HM.data) {
+    const old = HM.data, channels = new Map([...old.favorites, ...old.recent].map((c) => [c.number, c]));
+    d.teams = old.teams; d.sports = old.sports;
+    for (const c of [...d.favorites, ...d.recent]) {
+      const prev = channels.get(c.number);
+      if (c.now && prev && prev.now && c.now.start === prev.now.start && c.now.stop === prev.now.stop) c.game = prev.game;
+    }
+  }
+  homeApply(d, first);
+  if (!HM.sportsPending) return;     // Older servers ignore include_sports and return the complete Home.
+  try {
+    const update = await api("/api/home/sports");
+    if (!Array.isArray(update.teams) || !Array.isArray(update.sports) || !update.games_by_channel
+        || typeof update.games_by_channel !== "object" || Array.isArray(update.games_by_channel))
+      throw new Error("Invalid Home sports response");
+    if (seq !== HM.seq || !S.layer.includes("home")) return;
+    d.teams = update.teams; d.sports = update.sports;
+    for (const c of [...d.favorites, ...d.recent]) c.game = update.games_by_channel[c.number] || null;
+    HM.sportsPending = false;
+    homeApply(d, false);
+  } catch (e) {
+    if (seq !== HM.seq || !S.layer.includes("home")) return;
+    HM.sportsPending = false;
+    console.error("Home sports:", e);
+    if (top() === "home") toast("Couldn't load Home sports. Try opening Home again.");
+    homeRender();
+  }
 }
 
 // ---- drawing
@@ -199,7 +231,7 @@ function homeRender() {
     if (row.id === "nav") return "";
     const tiles = row.items.map((it, i) => hmTile(it, r, i)).join("");
     return `<div class="hm-row" data-row="${r}"><div class="hm-label">${esc(row.label)}</div><div class="hm-strip">${tiles}</div></div>`;
-  }).join("") + (HM.rows.length >= 3 ? "" : `<div class="od-empty">${HM_EMPTY[HM.state]}</div>`);
+  }).join("") + (HM.rows.length >= 3 ? "" : `<div class="od-empty">${HM_EMPTY[HM.sportsPending ? "loading" : HM.state]}</div>`);
   homeClock();
   homeSelect();
 }

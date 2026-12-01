@@ -152,6 +152,8 @@ Home has shortcuts (Guide, On Demand, Sports, Recordings, Search, Menu) and then
 * **Sports on now:** games one of your channels or event feeds carries, with the score.
 * **Recently recorded** and **Coming up** (scheduled recordings and reminders).
 
+Home shows the other rows first; sports rows and channel scores follow when they are ready.
+
 **Setup › Settings › Screens › Home rows** puts the rows in the order you want (drag them, or use the arrows) and switches off the ones you don't want; **Reset to default** puts them back.
 
 Arrows move, OK opens, number keys tune. To start one screen on live TV instead, turn off **Menu › Settings › Start on Home** there; opening TunerBox with `?ch=<number>` always starts on that channel. To turn Home off for every screen, untick **Setup › Settings › Screens › Home screen**: screens then start on live TV and the Home button opens the guide (each screen picks this up the next time it's turned on).
@@ -332,8 +334,9 @@ Neither happens while a recording is running or a phone remote is open. Turn eit
 * **What counts as sport:** a guide listing whose category says so (an XMLTV guide often puts it second: *Series, Pro wrestling*), or whose title can only be a sport, so wrestling (WWE, AEW, TNA…), fights (UFC, boxing, kickboxing) and rodeo show up even when the guide files them as *Series*. Shows about a sport (recaps, countdowns, documentaries) are left out.
 * **Live games and scores.** Pick the leagues you follow in Setup › Settings › **Sports** (NFL, college football, NBA, college basketball, MLB and NHL to start with; WNBA, soccer leagues, UFC and PFL are there too). Their games come from ESPN's public scoreboard, which needs no account, and each one is matched to a guide listing or an event feed by team names and start time. Matched games show with the score, even when the guide doesn't label the listing as sports or the game runs past its slot. Games none of your channels carry are listed dimmed with where they air; turn that off with *List games you have no channel for*.
   * **UFC and PFL** are fight cards rather than games: a card is listed under its name (*UFC Fight Night: Procházka vs. Stirling*), matched by its main event's fighters, and on from the prelims until the main card ends. Its main-card feed comes first and the prelims feed second; press conferences and weigh-ins are left out.
-* **Favorite teams** (Setup › Settings › **Sports**): their games come first, and pop up on the TV when they start. A favorite team's game that turns close late on, or goes to overtime, pops up once more; turn that off with *Pop up when your team's game is close*.
+* **Favorite teams** (Setup › Settings › **Sports**): in **On Now**, LIVE broadcasts come first, then favorite-team games within LIVE and ON. Their games pop up on the TV when they start. A favorite team's game that turns close late on, or goes to overtime, pops up once more; turn that off with *Pop up when your team's game is close*.
 * **Event feeds only carry video while an event is on**, so the playlist scan usually marks them dead and they get no channel number.
+  * A sports event feed with a date and a 12-hour start time (AM/PM) in its name can also appear in **Coming Up** (or **On Now** once it starts); same-title feeds at that time are grouped. Feeds without a date aren't scheduled automatically.
   * Opening a group checks which feeds are live (if the last check is over 15 minutes old). Live feeds are listed first.
   * You can still try any feed. Last/Back returns to the channel you were watching.
   * Xtream feeds aren't checked unless *probe Xtream* is on in Settings, because providers limit connections.

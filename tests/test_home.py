@@ -91,6 +91,48 @@ def test_channel_tiles_carry_the_game_they_show(monkeypatch):
     assert [(c["number"], c["game"]) for c in d["recent"]] == [(7, ev), (9, None)]
 
 
+def test_progressive_home_keeps_other_rows_and_loads_scores_separately(monkeypatch):
+    _setup(monkeypatch)
+    ev = {"id": "nba:1", "name": "Detroit at Miami", "fav": ["Detroit"], "on": []}
+    calls = []
+    monkeypatch.setattr(sports, "overview", lambda tab: calls.append(tab) or {"on_now": [
+        {"title": "NBA Basketball", "ch": {"number": 7}, "also": [{"number": 4}], "event": ev, "feeds": []}]})
+    config.update({"favorites": [4]})
+    client = TestClient(api.app)
+
+    base = client.get("/api/home?recent=7,9&include_sports=false").json()
+    assert calls == [] and base["sports_pending"] is True
+    assert base["favorites"][0]["now"]["title"] == "News at 6"
+    assert base["favorites"][0]["game"] is None and base["teams"] == base["sports"] == []
+
+    update = client.get("/api/home/sports").json()
+    assert calls == ["now"]
+    assert update["teams"][0]["event"] == ev and update["sports"] == []
+    assert update["games_by_channel"] == {"4": ev, "7": ev}
+    full = client.get("/api/home?recent=7,9").json()
+    assert "sports_pending" not in full
+    assert full["teams"] == update["teams"] and full["favorites"][0]["game"] == ev
+
+
+def test_progressive_home_respects_hidden_rows_and_reports_sports_errors(monkeypatch):
+    _setup(monkeypatch)
+    calls = []
+    monkeypatch.setattr(sports, "overview", lambda tab: calls.append(tab) or {"on_now": []})
+    config.update({"home_hidden": ["fav", "recent", "teams", "sports"]})
+    client = TestClient(api.app, raise_server_exceptions=False)
+    assert client.get("/api/home?include_sports=false").json()["sports_pending"] is False
+    assert client.get("/api/home/sports").json() == {"teams": [], "sports": [], "games_by_channel": {}}
+    assert calls == []
+
+    config.update({"home_hidden": ["teams", "sports"]})
+    assert client.get("/api/home?include_sports=false").json()["sports_pending"] is True
+    assert client.get("/api/home/sports").json() == {"teams": [], "sports": [], "games_by_channel": {}}
+    assert calls == ["now"]
+    monkeypatch.setattr(sports, "overview", lambda tab: (_ for _ in ()).throw(RuntimeError("sports failed")))
+    assert client.get("/api/home/sports").status_code == 500
+    assert client.get("/api/home").status_code == 200
+
+
 def test_rows_follow_the_saved_order_and_leave_hidden_ones_empty(monkeypatch):
     _setup(monkeypatch)
     called = []

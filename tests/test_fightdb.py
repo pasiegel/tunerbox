@@ -2,7 +2,7 @@
 never a second row, and nothing changes when they're off or TheSportsDB has nothing."""
 import json
 import time
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -118,13 +118,85 @@ def test_a_show_only_a_feed_carries_gets_one_row(lineup):
     assert sorted(f["key"] for f in rows[0]["feeds"]) == ["f1", "f2"]
 
 
+@pytest.mark.parametrize(("hour", "section"), [(18, "upcoming"), (20, "on_now")])
+def test_dated_wrestling_event_feeds_show_in_sports_without_a_cached_card(lineup, monkeypatch, hour, section):
+    _, feed = lineup
+    et = timezone(timedelta(hours=-5))
+    now = int(datetime(2026, 11, 30, hour, tzinfo=et).timestamp())
+    monkeypatch.setattr(sports.time, "time", lambda: now)
+    feed("f1", "LIVE EVENT 01 - 8pm WWE Monday Night RAW")
+    feed("f2", "PPV EVENT 01: WWE Monday Night RAW (11.30 8:00 PM ET)")
+
+    rows = _overview()[section]
+    row = next(p for p in rows if p["title"] == "WWE Monday Night RAW")
+    assert (row["sport"], row["start"], row["is_live"], [f["key"] for f in row["feeds"]]) == (
+        "Wrestling", int(datetime(2026, 11, 30, 20, tzinfo=et).timestamp()), int(hour == 20), ["f1", "f2"])
+
+
+def test_eastern_event_feed_time_uses_daylight_saving():
+    now = int(datetime(2026, 6, 1, tzinfo=timezone.utc).timestamp())
+    item = fightdb.feed_schedule("PPV EVENT 01: WWE RAW (6.1 8:00 PM ET)", now)
+    assert item["start"] == int(datetime(2026, 6, 2, 0, tzinfo=timezone.utc).timestamp())
+
+
+def test_cached_feed_schedule_keeps_time_dependent_year_and_independent_results():
+    name = "PPV EVENT 01: WWE RAW (11.30 8:00 PM ET)"
+    start = int(datetime(2026, 12, 1, 1, tzinfo=timezone.utc).timestamp())
+    fightdb._feed_schedule_parts.cache_clear()
+    before = fightdb.feed_schedule(name, start)
+    before["title"] = "changed"
+    after = fightdb.feed_schedule(name, start + fightdb.SHOW_LONG + 1)
+
+    assert after["title"] == "WWE RAW"
+    assert after["start"] == int(datetime(2027, 12, 1, 1, tzinfo=timezone.utc).timestamp())
+    assert fightdb._feed_schedule_parts.cache_info().hits == 1
+
+
+def test_cached_scheduled_feeds_reflect_feed_and_region_changes(lineup):
+    _, feed = lineup
+    now = int(datetime(2026, 11, 30, 20, tzinfo=timezone.utc).timestamp())
+    feed("f1", "PPV EVENT 01: WWE RAW (11.30 8:00 PM ET)")
+    first = sports._scheduled_feed_rows([], [], now)
+    assert [f["key"] for f in first[0]["feeds"]] == ["f1"]
+    assert not first[0]["is_live"]
+    live = sports._scheduled_feed_rows([], [], first[0]["start"])
+    assert live[0]["is_live"]
+
+    db.run("UPDATE streams SET status='ok' WHERE key='f1'")
+    second = sports._scheduled_feed_rows([], [], now)
+    assert second[0]["feeds"][0]["status"] == "ok"
+
+    db.run("UPDATE streams SET name='PPV EVENT 01: WWE NXT (11.30 8:00 PM ET)' WHERE key='f1'")
+    assert sports._scheduled_feed_rows([], [], now)[0]["title"] == "WWE NXT"
+    config.update({"sports_regions": "CA"})
+    assert sports._scheduled_feed_rows([], [], now) == []
+
+
+def test_scheduled_feed_groups_keep_different_times_and_titles_separate(lineup, monkeypatch):
+    _, feed = lineup
+    now = int(datetime(2026, 11, 30, 20, tzinfo=timezone.utc).timestamp())
+    monkeypatch.setattr(sports.time, "time", lambda: now)
+    feed("f1", "PPV EVENT 01: WWE RAW (11.30 8:00 PM ET)")
+    feed("f2", "LIVE EVENT 02 - 8pm WWE RAW")
+    feed("f3", "PPV EVENT 03: WWE RAW (11.30 9:00 PM ET)")
+    feed("f4", "PPV EVENT 04: WWE NXT (11.30 8:00 PM ET)")
+    feed("f5", "PPV EVENT 05: WWE RAW (12.01 8:00 PM ET)")
+
+    rows = _overview()["upcoming"]
+    assert [(p["title"], [f["key"] for f in p["feeds"]]) for p in rows] == [
+        ("WWE RAW", ["f2", "f1"]), ("WWE NXT", ["f4"]),
+        ("WWE RAW", ["f3"]), ("WWE RAW", ["f2", "f5"])]
+
+
 def test_no_row_without_a_feed_or_a_real_start_time(lineup):
     _, feed = lineup
     now = int(time.time())
     feed("f1", "WWE SmackDown #1424")
+    feed("f2", "LIVE EVENT 02 - 9pm WWE SmackDown")
     _keep("wwe", _show(1, "SmackDown #1424", now + 3600, timed=False),    # only the date is known
           _show(2, "RAW #1750", now + 7200))                                # no feed carries it
-    assert not any(p.get("fight") for p in _overview()["upcoming"])
+    upcoming = _overview()["upcoming"]
+    assert not any(p.get("fight") or p["title"] == "WWE SmackDown" for p in upcoming)
 
 
 def test_ufc_stays_on_espn_when_espn_follows_it(lineup):

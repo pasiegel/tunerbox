@@ -15,7 +15,8 @@ import logging
 import re
 import threading
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 
 import httpx
 
@@ -278,6 +279,18 @@ _WHEN = re.compile(r"\b(?:start|stop)\s*:\s*\S+(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?|
                    r"\b\d{1,2}[.:]\d{2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?|\b\d{1,2}\s*[ap]\.?m\b", re.I)
 _ISO_DAY = re.compile(r"\b(20\d\d)-(\d\d)-(\d\d)\b")
 _MD_DAY = re.compile(r"\((\d{1,2})\.(\d{1,2})\b")
+_FEED_PREFIX = re.compile(r"^\s*(?:(?:live\s+)?event|ppv\s+event)\s*\d*\s*[-:]\s*", re.I)
+_FEED_DATE = re.compile(
+    r"\b(?:(?P<year>20\d{2})[-/.](?P<month>\d{1,2})[-/.](?P<day>\d{1,2})|"
+    r"(?P<month_alt>\d{1,2})[-/.](?P<day_alt>\d{1,2})(?:[-/.](?P<year_alt>20\d{2}))?)\b")
+_FEED_TIME = re.compile(r"\b(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>[ap])\.?m\.?\b", re.I)
+_FEED_ZONE = re.compile(r"\b(ET|EST|EDT|CT|CST|CDT|MT|MST|MDT|PT|PST|PDT|UTC|GMT)\b", re.I)
+_FEED_ZONE_OFFSETS = {
+    "ET": -5, "EST": -5, "EDT": -4, "CT": -6, "CST": -6, "CDT": -5,
+    "MT": -7, "MST": -7, "MDT": -6, "PT": -8, "PST": -8, "PDT": -7,
+    "UTC": 0, "GMT": 0,
+}
+_FEED_SEASONAL_ZONES = {"ET", "CT", "MT", "PT"}
 
 
 def _days_in(text, near):
@@ -294,6 +307,86 @@ def _days_in(text, near):
         except ValueError:
             pass
     return out
+
+
+def _us_dst(day, hour):
+    march = date(day.year, 3, 1)
+    nov = date(day.year, 11, 1)
+    start = 1 + (6 - march.weekday()) % 7 + 7
+    end = 1 + (6 - nov.weekday()) % 7
+    start_day, end_day = date(day.year, 3, start), date(day.year, 11, end)
+    return (start_day < day < end_day or (day == start_day and hour >= 2)
+            or (day == end_day and hour < 2))
+
+
+@lru_cache(maxsize=32768)
+def _feed_schedule_parts(name):
+    raw = (name or "").strip()
+    title = _FEED_PREFIX.sub("", raw, count=1)
+    found_time = _FEED_TIME.search(title)
+    if not found_time:
+        return None
+
+    hour, minute = int(found_time["hour"]), int(found_time["minute"] or 0)
+    if not 1 <= hour <= 12 or minute > 59:
+        return None
+    hour = hour % 12 + (12 if found_time["ampm"].lower() == "p" else 0)
+    zone_match = _FEED_ZONE.search(title)
+    zone_code = zone_match.group(1).upper() if zone_match else ""
+
+    title = _FEED_DATE.sub(" ", title)
+    title = _FEED_TIME.sub(" ", title)
+    title = _FEED_ZONE.sub(" ", title)
+    title = re.sub(r"\(\s*\)", " ", title)
+    title = re.sub(r"\s+", " ", title).strip(" .:-()[]")
+    if not title:
+        return None
+
+    date_match = _FEED_DATE.search(raw)
+    if date_match:
+        if date_match["year"]:
+            date_parts = (int(date_match["year"]), int(date_match["month"]), int(date_match["day"]))
+        else:
+            date_parts = (int(date_match["year_alt"]) if date_match["year_alt"] else None,
+                          int(date_match["month_alt"]), int(date_match["day_alt"]))
+    else:
+        date_parts = None
+    return title, hour, minute, zone_code, date_parts
+
+
+def feed_schedule(name, now=None):
+    """A dated event-feed name ("PPV EVENT 01: WWE Raw (11.30 8:00 PM ET)").
+    The start is only set when both a date and time are present; a time-only alternate feed can
+    still be matched to the dated one by title and time."""
+    parts = _feed_schedule_parts(name)
+    if parts is None:
+        return None
+    title, hour, minute, zone_code, date_parts = parts
+    now = int(now or time.time())
+    start = None
+    if date_parts:
+        explicit_year, month, day = date_parts
+        year = explicit_year or datetime.fromtimestamp(now).year
+        try:
+            dates = [date(year, month, day)]
+            if explicit_year is None:
+                dates = [date(y, month, day) for y in (year - 1, year, year + 1)]
+            def stamp(day_value):
+                local = datetime(day_value.year, day_value.month, day_value.day, hour, minute)
+                if zone_code:
+                    offset = _FEED_ZONE_OFFSETS[zone_code]
+                    if zone_code in _FEED_SEASONAL_ZONES and _us_dst(day_value, hour):
+                        offset += 1
+                    local = local.replace(tzinfo=timezone(timedelta(hours=offset)))
+                else:
+                    local = local.astimezone()
+                return int(local.timestamp())
+            starts = [stamp(d) for d in dates]
+            eligible = [t for t in starts if t >= now - 3 * 3600]
+            start = min(eligible, key=lambda t: abs(t - now)) if eligible else min(starts)
+        except ValueError:
+            return None
+    return {"title": title, "start": start, "hour": hour, "minute": minute}
 
 
 def _show_hit(key, title, ev):

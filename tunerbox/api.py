@@ -1575,10 +1575,15 @@ async def api_rec_art(rid: int):
 
 
 @app.get("/api/home")
-def api_home(recent: str = ""):
+def api_home(recent: str = "", include_sports: bool = True):
     """Everything the Home screen shows. `recent`: this screen's last channels, newest first."""
     nums = [int(n) for n in recent.split(",")[:20] if n.strip().isdigit()]
-    return home.overview(nums)
+    return home.overview(nums, include_sports=include_sports)
+
+
+@app.get("/api/home/sports")
+def api_home_sports():
+    return home.sports_update()
 
 
 @app.get("/api/recordings/{rid}/file")

@@ -1,5 +1,4 @@
-"""The Home screen: what's on your favorite and recent channels, your teams' games, what you're
-part-way through, games on now, new recordings and what's coming up. One request, so the screen draws in one go."""
+"""The Home screen: channels, games, watching progress, recordings and reminders."""
 import logging
 import time
 
@@ -122,21 +121,22 @@ def rows():
     return [r for r in order if r not in hidden]
 
 
-def overview(recent=()):
+def overview(recent=(), include_sports=True):
     now = int(time.time())
     shown = rows()
     on = set(shown)
     favs = [int(n) for n in config.get("favorites") or []]
     recent = [n for n in recent if n not in favs]
     # games also put scores on favorite and recent channel tiles
-    on_now = _sports_now() if on & {"fav", "recent", "teams", "sports"} else []
+    need_sports = bool(on & {"fav", "recent", "teams", "sports"})
+    on_now = _sports_now() if include_sports and need_sports else []
     by_ch = _by_channel(on_now)
     team_games, games = _games(on_now)
     rec_done = db.rows("""SELECT * FROM recordings WHERE status='done' AND file != '' ORDER BY start DESC LIMIT ?""",
                        (ROW,)) if dvr.enabled() and "recorded" in on else []
     cont = _continue(now) if on & {"cont", "contrec"} else []
     cont = [x for x in cont if ("cont" if x["type"] == "vod" else "contrec") in on]
-    return {
+    result = {
         "rows": shown,
         "dvr": dvr.enabled(),          # Setup › Settings › DVR › Recordings now, so an open TV can drop its Recordings shortcut
         "favorites": _on_now(_channels(favs)[:ROW], now, by_ch) if "fav" in on else [],
@@ -149,3 +149,14 @@ def overview(recent=()):
         "recorded": [_recording(r) for r in rec_done],
         "coming": _coming_up(now) if "coming" in on else [],
     }
+    if not include_sports:
+        result["sports_pending"] = need_sports
+    return result
+
+
+def sports_update():
+    on = set(rows())
+    on_now = sports.overview("now").get("on_now", []) if on & {"fav", "recent", "teams", "sports"} else []
+    teams, games = _games(on_now)
+    return {"teams": teams if "teams" in on else [], "sports": games if "sports" in on else [],
+            "games_by_channel": _by_channel(on_now)}

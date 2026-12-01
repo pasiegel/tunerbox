@@ -389,13 +389,61 @@ def _fight_feeds(now):
     return _fc_cache["feeds"]
 
 
+def _scheduled_feed_rows(progs, existing, now):
+    """Upcoming sports named in PPV/event feed labels, when the label supplies a date and time."""
+    entries, by_title_time = [], {}
+    for r in _event_rows():
+        name = r["name"] or ""
+        if (HEADER.search(name) or not group_kind(r["grp"], name) or not in_region(r["grp"])):
+            continue
+        details = fightdb.feed_schedule(name, now)
+        if not details or not is_sport_program({"title": details["title"], "category": "", "genres": ""}):
+            continue
+        details.update(feed={**_feed_out(r), "kind": group_kind(r["grp"], name)},
+                       sport=sport_type({"title": details["title"]}))
+        title_key = norm(details["title"]) or details["title"].lower()
+        group_key = (title_key, details["hour"], details["minute"])
+        entries.append((details, group_key))
+        by_title_time.setdefault(group_key, []).append(details)
+
+    represented = {f["key"] for p in existing for f in p.get("feeds", [])}
+    prog_starts = {}
+    for p in progs:
+        title = p.get("title") or ""
+        prog_starts.setdefault(norm(title) or title.lower(), []).append(p["start"])
+    out, seen = [], set()
+    for anchor, group_key in entries:
+        start = anchor["start"]
+        if start is None or start < now - fightdb.SHOW_LONG or start >= now + 2 * 86400:
+            continue
+        title_key = group_key[0]
+        key = (title_key, start)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        matching = [item for item in by_title_time[group_key] if item["start"] is None or abs(item["start"] - start) <= 3 * 3600]
+        if any(item["feed"]["key"] in represented for item in matching):
+            continue
+        if any(abs(pstart - start) <= fightdb.SHOW_LONG for pstart in prog_starts.get(title_key, ())):
+            continue
+        feeds = [item["feed"] for item in matching]
+        feeds.sort(key=lambda f: (f["status"] != "ok", _natural(f["name"])))
+        stop = start + fightdb.SHOW_LONG
+        out.append({"title": anchor["title"], "subtitle": "", "descr": "", "category": "Sports",
+                    "start": start, "stop": stop, "is_live": int(start <= now), "is_new": 0,
+                    "ch": None, "feed": feeds[0], "feeds": feeds, "event": None,
+                    "sport": anchor["sport"], "kind": "live" if start <= now else "on"})
+    return out
+
+
 def _fight_cards(progs, now):
     """Wrestling and fight shows from TheSportsDB (fightdb.py), added to what's already listed: a guide
     listing that is one gets its card ("fight") and the event feeds named for it. A show no listing is
     gets a row of its own only when an event feed is named for it and its start time is known, so
     nothing is listed twice, and nothing that can't be watched. ESPN's games are left alone."""
     if not fightdb.selected():
-        return []
+        return _scheduled_feed_rows(progs, progs, now)
     try:
         feeds = _fight_feeds(now)
         taken = set()
@@ -424,10 +472,10 @@ def _fight_cards(progs, now):
                         "start": ev["start"], "stop": stop, "is_live": int(ev["start"] <= now), "is_new": 0,
                         "ch": None, "feed": fs[0], "feeds": fs, "event": None, "sport": pub["sport"],
                         "kind": "live" if ev["start"] <= now else "on", "fight": {**pub, "main": fightdb.main_match(ev)}})
-        return out
     except Exception:  # noqa: BLE001 - the cards are extra: Sports & Events still shows everything else
         log.exception("Fight cards")
-        return []
+        return _scheduled_feed_rows(progs, progs, now)
+    return out + _scheduled_feed_rows(progs, progs + out, now)
 
 
 def _dedupe(progs, now):
@@ -510,9 +558,8 @@ def _games(now, later=True):
         p["heading"], p["matchup"] = heading(p)
         if p.get("fight") and not p["matchup"]:         # a wrestling or fight card: its first match
             p["matchup"] = p["fight"]["main"]
-    # favorite teams' games first (Settings › Favorite teams), then games nothing here carries go
-    # last. Then LIVE broadcasts first, then the rest; within each: earliest start, sport (unknown last), name
-    on_now.sort(key=lambda p: (not _fav(p), not (p["ch"] or p.get("feed")), not p["is_live"], p["start"],
+    # LIVE first; favorite teams first within LIVE and ON, then playable rows and earliest start.
+    on_now.sort(key=lambda p: (not p["is_live"], not _fav(p), not (p["ch"] or p.get("feed")), p["start"],
                                not p["sport"], p["sport"], _natural(p["title"]), _ch_num(p)))
     return on_now, upcoming
 
