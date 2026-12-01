@@ -712,8 +712,8 @@ def test_a_stuttering_movie_in_a_small_picture_is_converted_where_it_is(tv):
 
 def test_the_guides_show_dialog_has_no_multiview_entry(tv):
     # multiview starts from the Multiview button (or W), not from a show in the Guide
-    tv.evaluate("""(() => { const m = window.__mv, now = Math.floor(Date.now() / 1000);
-        m.programDialog(m.S.channels[1], { title: "Coastal League", start: now - 600, stop: now + 3000 }); })()""")
+    tv.evaluate("""(() => { const m = window.__mv, now = Math.floor(Date.now() / 1000);    // it opens once the DVR says what it has
+        return m.programDialog(m.S.channels[1], { title: "Coastal League", start: now - 600, stop: now + 3000 }); })()""")
     items = _dialog(tv)["items"]
     assert "Watch now" in items
     assert not any("screen" in i or "ultiview" in i for i in items)

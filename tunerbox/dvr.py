@@ -10,11 +10,13 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import config, db, guide, tuner
+from . import config, db, guide, media, tuner
 from .streaming import NO_WINDOW, ffmpeg_bin
 
 log = logging.getLogger("tunerbox.dvr")
 _active = {}  # recording id -> tuner.Subscriber
+_busy = set()  # recording ids whose capture thread hasn't finished (still writing or making the MP4)
+RESUME_WAIT = 30  # seconds Record waits for a stopped recording to finish its MP4 before adding to it
 MIN_FREE_START = 2_000_000_000      # don't start a recording with less free space than this
 MIN_FREE_RUNNING = 500_000_000      # stop running recordings (keeping what they have) below this
 MIN_KEEP = 200_000                  # smaller captures are treated as "no data"
@@ -43,6 +45,91 @@ def schedule(number, start, stop, title="", subtitle="", descr="", episode="", r
               start, stop, rule_id, image) VALUES (?,?,?,?,?,?,?,?,?,?)""",
            (number, name, title or name, subtitle, descr, episode, int(start), int(stop), rule_id, image or ""))
     return db.one("SELECT * FROM recordings WHERE number=? AND start=?", (number, int(start)))
+
+
+def record_program(number, start):
+    """Record the show on `number` at `start` because someone asked to (Record on the TV), unlike
+    schedule_program for series rules. A recording of it that was stopped (or failed) while the show is still
+    on is picked up again: what it has so far goes back into its capture file and the rest is added to it, as
+    when a stream drops and reconnects. Each show has one recording (UNIQUE number, start), so without this
+    a second Record did nothing."""
+    rec = schedule_program(number, start)
+    if rec and _resumable(rec):
+        _resume(rec["id"])
+        rec = db.one("SELECT * FROM recordings WHERE id=?", (rec["id"],))
+    return rec
+
+
+RESUME_MIN_LEFT = 5     # seconds of the show that must be left to resume (tick() marks a show that has ended missed)
+
+
+def _resumable(rec):
+    """Stopped while the show is still on, and nothing else is recording the rest of it (_record_rest_apart)."""
+    return (rec["status"] in ("cancelled", "failed") and rec["stop"] - time.time() > RESUME_MIN_LEFT
+            and not db.one("""SELECT 1 FROM recordings WHERE number=? AND id!=? AND status IN ('scheduled','recording')
+                              AND start < ? AND stop > ?""", (rec["number"], rec["id"], rec["stop"], rec["start"])))
+
+
+def _resume(rec_id):
+    """Pick a stopped recording up again without holding up the request: it goes back to 'scheduled' (tick()
+    starts it) once its capture thread has finished, which may still be making the MP4. The new capture thread
+    puts what it had back into the capture file (_continue_from) before adding the rest."""
+    if rec_id in _busy:
+        threading.Thread(target=_resume_when_free, args=(rec_id,), name="dvr-resume", daemon=True).start()
+    else:
+        _reopen(rec_id)
+
+
+def _resume_when_free(rec_id):
+    end = time.time() + RESUME_WAIT
+    while rec_id in _busy and time.time() < end:
+        time.sleep(0.2)
+    if rec_id in _busy:
+        log.warning("Recording %s: still finishing the stopped part, not resumed", rec_id)
+    elif _reopen(rec_id):
+        tick()
+
+
+def _reopen(rec_id):
+    rec = db.one("SELECT * FROM recordings WHERE id=?", (rec_id,))
+    if not rec or not _resumable(rec):
+        return False
+    db.run("UPDATE recordings SET status='scheduled', error='' WHERE id=?", (rec_id,))
+    log.info("Recording %s: resumed", rec["title"])
+    return True
+
+
+def _continue_from(rec, old: Path, base: Path):
+    """In a resumed recording's capture thread: put what it recorded before (`old`, usually the MP4) back into
+    the capture file so the rest is added to it. True to go on recording. When ffmpeg can't read it back, it
+    stays as it was, a recording of its own, and the rest of the show is recorded separately."""
+    ts = _ext(base, ".ts")
+    if old.exists() and old != ts:
+        r = subprocess.run([ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-y", "-i", str(old),
+                            "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-f", "mpegts", str(ts)],
+                           capture_output=True, creationflags=NO_WINDOW)
+        if r.returncode == 0 and ts.exists():
+            old.unlink(missing_ok=True)
+        else:
+            ts.unlink(missing_ok=True)
+            _record_rest_apart(rec, old)
+            return False
+    row = db.one("SELECT status FROM recordings WHERE id=?", (rec["id"],))
+    if row and row["status"] == "recording":
+        return True
+    if row:                         # stopped again while that ran: make the MP4 of what it has
+        _finish_file(rec["id"], base, cancelled=True)
+    return False
+
+
+def _record_rest_apart(rec, old: Path):
+    db.run("UPDATE recordings SET status='cancelled', file=?, error=? WHERE id=?",
+           (str(old), "Stopped early (the rest is a separate recording)", rec["id"]))
+    log.warning("Recording %s: couldn't add to the stopped part, recording the rest separately", rec["title"])
+    sub = f"{rec['subtitle']} (continued)" if rec["subtitle"] else "(continued)"
+    schedule(rec["number"], int(time.time()), rec["stop"], rec["title"], sub, rec["descr"], rec["episode"],
+             image=rec["image"])
+    tick()
 
 
 def schedule_program(number, start):
@@ -182,17 +269,42 @@ def _start(rec):
                (f"Not enough disk space ({free / 1e9:.1f} GB free)", rec["id"]))
         log.warning("Recording %s not started: only %.1f GB free", rec["title"], free / 1e9)
         return
-    folder = rec_dir() / _safe(rec["title"])
-    folder.mkdir(parents=True, exist_ok=True)
+    base = _base(rec)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    db.run("UPDATE recordings SET status='recording', file=? WHERE id=?", (str(base) + ".mp4", rec["id"]))
+    _busy.add(rec["id"])
+    threading.Thread(target=_record_then_free, args=(rec, streams, base), daemon=True).start()
+
+
+def _base(rec):
+    """Where a recording's files go, without the extension: <title>/<title - episode - subtitle (date time)>."""
     when = datetime.fromtimestamp(rec["start"]).strftime("%Y-%m-%d %H%M")
     parts = [_safe(rec["title"])]
     if rec["episode"]:
         parts.append(_safe(rec["episode"]))
     if rec["subtitle"]:
         parts.append(_safe(rec["subtitle"]))
-    base = folder / (" - ".join(parts) + f" ({when})")
-    db.run("UPDATE recordings SET status='recording', file=? WHERE id=?", (str(base) + ".mp4", rec["id"]))
-    threading.Thread(target=_record, args=(rec, streams, base), daemon=True).start()
+    return rec_dir() / _safe(rec["title"]) / (" - ".join(parts) + f" ({when})")
+
+
+def _record_then_free(rec, streams, base):
+    try:
+        if rec["file"]:                                         # a resumed recording
+            try:
+                go_on = _continue_from(rec, Path(rec["file"]), base)
+            except Exception as e:  # noqa: BLE001  ffmpeg missing, or the MP4 is open (Windows)
+                log.warning("Recording %s: couldn't resume (%s)", rec["title"], e)
+                go_on = False
+                row = db.one("SELECT status FROM recordings WHERE id=?", (rec["id"],))
+                if row and row["status"] == "recording":       # don't leave it "recording" with nothing capturing
+                    old = Path(rec["file"])
+                    db.run("UPDATE recordings SET status='cancelled', file=?, error=? WHERE id=?",
+                           (str(old) if old.exists() else "", f"Couldn't resume: {e}"[:300], rec["id"]))
+            if not go_on:
+                return
+        _record(rec, streams, base)
+    finally:
+        _busy.discard(rec["id"])
 
 
 def _record(rec, streams, base: Path):
@@ -293,6 +405,10 @@ def _finish_file(rec_id, base: Path, cancelled=False, err="", note=""):
             final = ts
         db.run("UPDATE recordings SET status=?, file=?, error=? WHERE id=?",
                ("cancelled" if cancelled else "done", str(final), note, rec_id))
+        measure(rec_id, final)
+        rule = db.one("SELECT rule_id FROM recordings WHERE id=?", (rec_id,))
+        if rule and rule["rule_id"]:
+            prune(rule["rule_id"])  # a series keeping its newest N: this one may push the oldest out
     else:
         ts.unlink(missing_ok=True)
         if cancelled:   # stopped before anything worth keeping was recorded
@@ -300,6 +416,45 @@ def _finish_file(rec_id, base: Path, cancelled=False, err="", note=""):
         else:
             db.run("UPDATE recordings SET status='failed', file='', error=? WHERE id=?",
                    (note or err or "No data", rec_id))
+
+
+def measure(rec_id, path):
+    """Store how long a recording's file really plays: it's shorter than its time slot when it was stopped
+    early, started late or was interrupted. Leaves it unset (0) when ffmpeg can't read the length."""
+    dur = media.probe(str(path))[0]
+    if dur >= 1:
+        db.run("UPDATE recordings SET duration=? WHERE id=?", (int(round(dur)), rec_id))
+    return dur
+
+
+_measuring = threading.Lock()
+_unreadable = {}    # recording id -> (file, size, mtime) ffmpeg couldn't read the length of: not tried again until it changes
+
+
+def measure_missing():
+    """Measure recordings made before their length was stored. One ffmpeg can't read is tried again only
+    when its file changes (or after a restart), not every hour. Runs on its own thread so a long backlog
+    never holds up a recording that's due to start."""
+    if not _measuring.acquire(blocking=False):
+        return
+    try:
+        for r in db.rows("SELECT id, file FROM recordings WHERE status IN ('done','cancelled') AND file!='' "
+                         "AND COALESCE(duration,0)=0"):
+            try:
+                st = Path(r["file"]).stat()
+            except OSError:
+                continue
+            sig = (r["file"], st.st_size, st.st_mtime)
+            if _unreadable.get(r["id"]) == sig:
+                continue
+            if measure(r["id"], r["file"]) >= 1:
+                _unreadable.pop(r["id"], None)
+            else:
+                _unreadable[r["id"]] = sig
+    except Exception:  # noqa: BLE001
+        log.exception("DVR: measuring recordings")
+    finally:
+        _measuring.release()
 
 
 def _free_bytes():
@@ -312,9 +467,139 @@ def _free_bytes():
 def progress(rec_id, position, duration):
     """Where playback of a recording got to. Near the end counts as watched (and starts over next time)."""
     position, duration = max(0, int(position)), max(0, int(duration))
+    if not duration:                # a player that didn't say: keep the length the DVR measured
+        row = db.one("SELECT duration FROM recordings WHERE id=?", (rec_id,))
+        duration = int(row["duration"] or 0) if row else 0
     done = bool(duration) and position >= duration - 60
     db.run("UPDATE recordings SET position=?, duration=?, watched=?, watched_at=? WHERE id=?",
            (0 if done else position, duration, int(done), int(time.time()), rec_id))
+
+
+# ------------------------------------------------------------------ what's recorded for a program
+def for_program(number, start, stop=None, title=""):
+    """The recording of the show on channel `number` at `start` (one that overlaps it, when `stop` is
+    given: a manual recording needn't start with the show), with how it's going, and the series rule
+    that covers the show. {"recording": {...} or None, "rule": {...} or None}."""
+    stop = int(stop) if stop else int(start) + 1
+    rec = db.one("""SELECT * FROM recordings WHERE number=? AND start < ? AND stop > ?
+                    AND (status IN ('scheduled','recording') OR (status IN ('done','cancelled') AND file != ''))
+                    ORDER BY CASE status WHEN 'recording' THEN 0 WHEN 'scheduled' THEN 1 ELSE 2 END, start = ? DESC, start
+                    LIMIT 1""", (number, stop, int(start), int(start)))
+    rule = None
+    if rec and rec["rule_id"]:
+        rule = db.one("SELECT * FROM rules WHERE id=?", (rec["rule_id"],))
+    if not rule and (title or (rec and rec["title"])):
+        rule = db.one("""SELECT * FROM rules WHERE lower(title)=lower(?) AND (number=? OR number IS NULL)
+                         ORDER BY number IS NULL LIMIT 1""", (title or rec["title"], number))
+    if rec:
+        rec = {**rec, **_details(rec)}
+    return {"recording": rec, "rule": rule}
+
+
+def file_size(rec):
+    """Bytes on disk for a recording (so far, while it's capturing); 0 when it has no file."""
+    f = rec["file"] or ""
+    if not f:
+        return 0
+    path = Path(f)
+    if rec["status"] == "recording" or not path.exists():
+        path = _ext(Path(f.removesuffix(".mp4")), ".ts")     # still capturing, or the MP4 isn't made yet
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _details(rec):
+    """How a recording is going: when it really starts and stops (with the padding), bytes so far,
+    the playlist it's recording from, and why it won't get a connection when it's upcoming."""
+    before, after = int(config.get("dvr_pad_before", 60)), int(config.get("dvr_pad_after", 180))
+    out = {"rec_start": rec["start"] - before, "rec_stop": rec["stop"] + after, "size": file_size(rec), "playlist": "", "conflict": ""}
+    sub = _active.get(rec["id"])
+    sid = getattr(getattr(sub, "tuner", None), "source_id", None)
+    if sid:
+        src = db.one("SELECT name FROM sources WHERE id=?", (sid,))
+        out["playlist"] = src["name"] if src else ""
+    if rec["status"] == "scheduled":
+        out["conflict"] = conflicts().get(rec["id"], "")
+    return out
+
+
+# ------------------------------------------------------------------ retention
+PRUNE_EVERY = 3600                  # tick(): how often series rules' retention is applied
+PLAYING_GRACE = 3600                # a recording played this recently isn't deleted (it may be on screen)
+_pruned = 0
+
+
+def set_retention(rule_id, keep_last=None, watched_days=None):
+    """A series rule's retention: keep only the newest `keep_last` recordings, delete watched ones
+    `watched_days` after they were watched (0 = no limit). Applied straight away."""
+    if keep_last is not None:
+        db.run("UPDATE rules SET keep_last=? WHERE id=?", (max(0, int(keep_last)), rule_id))
+    if watched_days is not None:
+        db.run("UPDATE rules SET watched_days=? WHERE id=?", (max(0, int(watched_days)), rule_id))
+    return prune(rule_id)
+
+
+def _delete_recording(rec, why):
+    """Delete a finished recording's file and row. False when the file can't be removed yet (e.g. open on Windows)."""
+    if rec["file"]:
+        f = Path(rec["file"])
+        try:
+            f.unlink(missing_ok=True)
+        except OSError as e:
+            log.warning("DVR: couldn't delete %s (%s): %s", f.name, why, e)
+            return False
+        try:                        # the show's folder, once its last recording is gone
+            if f.parent != rec_dir() and f.parent.parent == rec_dir() and not any(f.parent.iterdir()):
+                f.parent.rmdir()
+        except OSError:
+            pass
+    db.run("DELETE FROM recordings WHERE id=?", (rec["id"],))
+    log.info("DVR: deleted %s%s (%s)", rec["title"], f" - {rec['subtitle']}" if rec["subtitle"] else "", why)
+    return True
+
+
+def prune(rule_id=None):
+    """Apply series rules' retention (one rule, or all). Only finished recordings with a file count;
+    one played in the last PLAYING_GRACE seconds is left for now. Returns how many were deleted."""
+    now = int(time.time())
+    q = "SELECT * FROM rules WHERE (keep_last > 0 OR watched_days > 0)" + (" AND id=?" if rule_id is not None else "")
+    gone = 0
+    for r in db.rows(q, (rule_id,) if rule_id is not None else ()):
+        for rec, why in _doomed(r, now):
+            gone += _delete_recording(rec, why)
+    return gone
+
+
+def _doomed(rule, now):
+    """[(recording, why)] that `rule`'s retention deletes now."""
+    recs = db.rows("""SELECT * FROM recordings WHERE rule_id=? AND status IN ('done','cancelled') AND file != ''
+                      ORDER BY start DESC, id DESC""", (rule["id"],))
+    doomed = {}
+    if rule["keep_last"]:
+        for rec in recs[rule["keep_last"]:]:
+            doomed[rec["id"]] = (rec, f"keeping the newest {rule['keep_last']}")
+    if rule["watched_days"]:
+        cut = now - rule["watched_days"] * 86400
+        for rec in recs:
+            if rec["watched"] and rec["watched_at"] and rec["watched_at"] < cut:
+                doomed.setdefault(rec["id"], (rec, f"watched over {rule['watched_days']} days ago"))
+    return [(rec, why) for rec, why in doomed.values()
+            if not (rec["watched_at"] and now - rec["watched_at"] < PLAYING_GRACE)]
+
+
+def retention_preview(rule_id, keep_last=None, watched_days=None):
+    """How many recordings set_retention(rule_id, keep_last, watched_days) would delete straight away
+    (None: no such rule). Nothing is changed: Setup and the TV ask before deleting."""
+    rule = db.one("SELECT * FROM rules WHERE id=?", (rule_id,))
+    if not rule:
+        return None
+    if keep_last is not None:
+        rule["keep_last"] = max(0, int(keep_last))
+    if watched_days is not None:
+        rule["watched_days"] = max(0, int(watched_days))
+    return len(_doomed(rule, int(time.time())))
 
 
 def _halt(sub):
@@ -337,7 +622,23 @@ def cancel(rec_id, delete_file=False):
         db.run("DELETE FROM recordings WHERE id=?", (rec_id,))
 
 
+_ticking = threading.RLock()   # tick() runs from the jobs loop, Record requests and resume threads
+
+
 def tick():
+    with _ticking:          # one at a time, so two can't both start the same scheduled recording
+        _tick()
+
+
+def _tick():
+    global _pruned
+    if time.time() - _pruned > PRUNE_EVERY:
+        _pruned = time.time()
+        try:
+            prune()
+        except Exception:  # noqa: BLE001
+            log.exception("DVR retention")
+        threading.Thread(target=measure_missing, name="dvr-measure", daemon=True).start()
     if _active:
         free = _free_bytes()
         if free is not None and free < MIN_FREE_RUNNING:

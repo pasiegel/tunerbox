@@ -364,6 +364,23 @@ def test_favorite_teams_first_and_alerted():
     assert sports.favorite_alerts(now) == []
 
 
+def test_live_rows_precede_on_rows_even_when_on_row_is_a_favorite():
+    now = int(time.time())
+    h = 3600
+    lions = _fav_team("Detroit Lions", "Lions", "Detroit", "DET", "8")
+    bears = _fav_team("Chicago Bears", "Bears", "Chicago", "CHI", "3")
+    eagles, cowboys = {**EAGLES, "id": "21"}, {**COWBOYS, "id": "6"}
+    _channel(5, "CBS", [(now - h, now + h, "NFL Football", "Detroit Lions at Chicago Bears", "Sports")])
+    _channel(6, "FOX", [(now - h // 2, now + h, "NFL Football", "Dallas Cowboys at Philadelphia Eagles", "Sports")])
+    _store(_game(1, "nfl", now - h, lions, bears, "pre"),
+           _game(2, "nfl", now - h // 2, eagles, cowboys, "in"))
+    config.update({"sports_leagues": [], "sports_teams": ["nfl:8"]})
+    guide.invalidate()
+
+    on_now = sports.overview()["on_now"]
+    assert [(p["event"]["id"], p["is_live"]) for p in on_now] == [("nfl:2", 1), ("nfl:1", 0)]
+
+
 def test_parse_event_keeps_team_ids():
     raw = {"id": "9", "date": "2026-11-13T01:15Z", "status": {"type": {"state": "pre"}}, "competitions": [{"competitors": [
         {"homeAway": "home", "team": {"id": "8", "displayName": "Detroit Lions"}},

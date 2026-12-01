@@ -9,7 +9,7 @@ A personal IPTV "cable box": your local cable channel numbers and guide (pick yo
 * **Manual mapping.** A Tunarr-style picker lets you search every feed, preview it, and pin the one you want.
 * **Many kinds of source.** M3U playlists (a web address or a file), Xtream Codes logins (paste a `get.php` link and it switches to the Xtream API automatically), a SiliconDust HDHomeRun antenna tuner on your network, and your own video folders as 24/7 channels. Mix as many as you like; see [Sources and outputs](#sources-and-outputs).
 * **Cable box UI.** Picture-in-picture guide grid, channel banner with now/next and progress, number-key tuning, last channel, and static "No Signal" screens. Dead feeds fail over to backups automatically.
-* **DVR.** Record one show, a series on one channel, or new episodes on any channel. Recordings are saved as MP4. If TunerBox stops mid-recording, what was captured is kept; recordings don't start with under 2 GB free and stop (keeping what they have) below 0.5 GB. Don't need it? Turn off **Setup › Settings › DVR › Recordings** and Record, Recordings and the DVR tab disappear from every screen.
+* **DVR.** Record one show, a series on one channel, or new episodes on any channel, saved as MP4. A series can keep only its newest few recordings or delete watched ones after a few days, and a recording you stop can be picked up again while the show is on. See [DVR](#dvr).
 * **On Demand.** Movies and TV shows that come with your playlist (an Xtream login's movies and series, or the video files in an M3U), each on its own screen, with posters, resume, Continue Watching, My List and search. Off until you turn it on for a playlist.
 * **My Library.** Your own movies and TV shows in On Demand, read straight from your NAS over the network (SMB, no mount needed) or from a folder, with details and posters from TMDB. Nothing is written next to your files.
 * **Works with other apps.** `/playlist.m3u` and `/epg.xml` work in VLC or TiviMate, and TunerBox shows up as an HDHomeRun tuner in Plex, Emby, Jellyfin and Channels DVR.
@@ -152,6 +152,8 @@ Home has shortcuts (Guide, On Demand, Sports, Recordings, Search, Menu) and then
 * **Sports on now:** games one of your channels or event feeds carries, with the score.
 * **Recently recorded** and **Coming up** (scheduled recordings and reminders).
 
+Home shows the other rows first; sports rows and channel scores follow when they are ready.
+
 **Setup › Settings › Screens › Home rows** puts the rows in the order you want (drag them, or use the arrows) and switches off the ones you don't want; **Reset to default** puts them back.
 
 Arrows move, OK opens, number keys tune. To start one screen on live TV instead, turn off **Menu › Settings › Start on Home** there; opening TunerBox with `?ch=<number>` always starts on that channel. To turn Home off for every screen, untick **Setup › Settings › Screens › Home screen**: screens then start on live TV and the Home button opens the guide (each screen picks this up the next time it's turned on).
@@ -174,6 +176,17 @@ On a channel with catch-up:
 * **Watch shows that already aired:** in the guide, **◀** goes back as far as the archive does. Shows you can still watch have a **↺**. OK on one gives **Watch (catch-up)**; on the show on now, **Start over**.
 
 A catch-up show plays in the On Demand player: OK pauses, **◀ ▶** move a minute (the archive starts on the minute), PgUp/PgDn 5 minutes, and Back returns to live TV. It uses one of the provider's connections, like a live channel. Only the channels the provider keeps an archive for have it. With a big provider that is often a few hundred channels, mostly UK and European ones. The guide keeps past listings for those channels for as long as their archive.
+
+## DVR
+Recordings are saved as MP4 in the recordings folder (**Setup › Settings › Recordings folder**). They start a minute early and run three minutes late; change that in **Setup › Settings › DVR**. If TunerBox stops mid-recording, what was captured is kept. Recordings don't start with under 2 GB free, and running ones stop (keeping what they have) below 0.5 GB.
+
+* **Record a show:** **R** (or the **Record** button) opens the show's recording settings: *Record this episode*, *Record series (this channel)* or *Record series (new episodes, any channel)*. A movie gets just *Record this movie*. OK on a show in the guide opens its own dialog (Watch now, reminders, On Demand), with **⏺ Recording settings ›** leading to the same screen; Back returns to the show.
+* **What the DVR has for a show:** the recording settings say so. *● RECORDING NOW* shows when it stops, its size so far and the playlist it's from (or that it's waiting for a connection). *Set to record* shows the padded times and any conflict. *Recorded* offers **Play** or **Resume**. The series recording that covers the show is listed with its settings. In the guide, a show being recorded has a red **REC** badge; one set to record has a dot.
+* **Stop and resume:** *Stop recording* keeps what's recorded. Press Record again while the show is still on and the rest is added to the same recording.
+* **Series settings:** each series recording can **Keep** only its newest 1–20 recordings and **Delete watched** ones 1–30 days after they're watched to the end. Set them in **Setup › DVR › Series recordings**, or on the TV with OK on a series recording in Recordings › *Series settings…*. They're applied every hour and after each new recording. A recording played in the last hour is never deleted, and a change that would delete recordings straight away asks first. Both are off until you set them.
+* **Setup › DVR** lists what's recording now (with its size so far), what's coming up (with any conflict), what's recorded (length, size, watched or how far in) and what didn't record and why.
+
+Don't need it? Turn off **Setup › Settings › DVR › Recordings** and Record, Recordings and the DVR tab disappear from every screen.
 
 ## Themes
 **Setup › Settings › Screens › Theme** sets the colours for every TV screen, Setup and the phone remote: **Midnight** (the default), **Classic Blue**, **Retro 90s**, **High Contrast** and **Light**. A TV screen can pick its own in **Menu › Theme** (kept in that browser); *Use the default* follows Setup again. Light is for Setup and the phone remote: TV screens stay dark with it, since their text sits on pictures and video.
@@ -321,8 +334,9 @@ Neither happens while a recording is running or a phone remote is open. Turn eit
 * **What counts as sport:** a guide listing whose category says so (an XMLTV guide often puts it second: *Series, Pro wrestling*), or whose title can only be a sport, so wrestling (WWE, AEW, TNA…), fights (UFC, boxing, kickboxing) and rodeo show up even when the guide files them as *Series*. Shows about a sport (recaps, countdowns, documentaries) are left out.
 * **Live games and scores.** Pick the leagues you follow in Setup › Settings › **Sports** (NFL, college football, NBA, college basketball, MLB and NHL to start with; WNBA, soccer leagues, UFC and PFL are there too). Their games come from ESPN's public scoreboard, which needs no account, and each one is matched to a guide listing or an event feed by team names and start time. Matched games show with the score, even when the guide doesn't label the listing as sports or the game runs past its slot. Games none of your channels carry are listed dimmed with where they air; turn that off with *List games you have no channel for*.
   * **UFC and PFL** are fight cards rather than games: a card is listed under its name (*UFC Fight Night: Procházka vs. Stirling*), matched by its main event's fighters, and on from the prelims until the main card ends. Its main-card feed comes first and the prelims feed second; press conferences and weigh-ins are left out.
-* **Favorite teams** (Setup › Settings › **Sports**): their games come first, and pop up on the TV when they start. A favorite team's game that turns close late on, or goes to overtime, pops up once more; turn that off with *Pop up when your team's game is close*.
+* **Favorite teams** (Setup › Settings › **Sports**): in **On Now**, LIVE broadcasts come first, then favorite-team games within LIVE and ON. Their games pop up on the TV when they start. A favorite team's game that turns close late on, or goes to overtime, pops up once more; turn that off with *Pop up when your team's game is close*.
 * **Event feeds only carry video while an event is on**, so the playlist scan usually marks them dead and they get no channel number.
+  * A sports event feed with a date and a 12-hour start time (AM/PM) in its name can also appear in **Coming Up** (or **On Now** once it starts); same-title feeds at that time are grouped. Feeds without a date aren't scheduled automatically.
   * Opening a group checks which feeds are live (if the last check is over 15 minutes old). Live feeds are listed first.
   * You can still try any feed. Last/Back returns to the channel you were watching.
   * Xtream feeds aren't checked unless *probe Xtream* is on in Settings, because providers limit connections.

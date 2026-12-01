@@ -280,6 +280,11 @@ li.sel .mv-ico[data-l="pip"] i:nth-child(2) { background: var(--c-fg); }
 .g-genre.none { background: var(--c-fg-33); color: var(--text); }
 .g-genre.focus { background: var(--hl); color: var(--hl-text); box-shadow: 0 0 0 2px var(--c-fg), 0 0 1em var(--c-acc-99); padding: .1em .55em; }
 .g-p.sel .dot { color: #a0001a; }
+/* a show recording right now: a red REC badge with a pulsing dot (just set to record: the plain dot) */
+.g-p .rec-now { flex: none; background: var(--red); color: var(--c-fg); font-size: .72em; font-weight: 800; letter-spacing: .04em; padding: .1em .45em; border-radius: .35em; }
+.g-p.sel .rec-now { background: #a0001a; }
+.rec-now i, .flag.rec.now i { font-style: normal; animation: blink 1.6s infinite; }
+@media (prefers-reduced-motion: reduce) { .rec-now i, .flag.rec.now i { animation: none; } }
 .g-nowline { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--red); z-index: 2; pointer-events: none; }
 .g-foot { display: flex; gap: 2.2em; padding-top: 1.1vh; color: var(--dim); font-size: 1em; }
 .g-foot b { color: var(--text); background: var(--cell-now); border: 1px solid var(--line); padding: .05em .45em; border-radius: .35em; margin-right: .2em; }

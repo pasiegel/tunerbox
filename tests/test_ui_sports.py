@@ -47,7 +47,7 @@ def _data(now, kinds=True):
 def _js():
     js = bundle.tv_js()
     end = js.rindex("})();")
-    return js[:end] + "window.__sp = { S, openSports, sportsKey, SP, RM, loadGameAlerts };\n" + js[end:]
+    return js[:end] + "window.__sp = { S, openSports, sportsKey, SP, RM, loadGameAlerts, HM, homeRows, homeLoad, homeKey };\n" + js[end:]
 
 
 class Server:
@@ -117,6 +117,114 @@ def _open(browser, srv):
 
 def rail(pg):
     return pg.evaluate("[...document.querySelectorAll('#sp-rail .sp-ri .sp-rn')].map((e) => e.textContent)")
+
+
+def test_home_shows_other_rows_first_and_preserves_selection(browser):
+    pg = browser.new_page(viewport={"width": 1280, "height": 720})
+    pg.route("**/*", Server(_data(int(time.time()))))
+    pg.goto(BASE + "/")
+    pg.wait_for_function("window.__sp")
+    game = _data(int(time.time()))["on_now"][0]
+    ev = game["event"]
+    base = {"rows": ["teams", "fav", "sports"], "favorites": [
+        {"number": 5, "name": "C5", "label": "C5", "logo": "", "now": None, "game": None}],
+        "teams": [], "sports": [], "recent": [], "continue": [], "library_new": [], "recorded": [], "coming": [],
+        "sports_pending": True}
+    update = {"teams": [game], "sports": [], "games_by_channel": {"5": ev}}
+    pg.evaluate("""([base, update]) => {
+        const m = window.__sp;
+        m.S.mode = "live"; m.S.layer = ["home"]; m.S.settings = {};
+        m.HM.data = null; m.HM.rows = m.homeRows(base); m.HM.r = 0; m.HM.cols = {};
+        window.fetch = (url) => {
+            if (url.startsWith("/api/home?")) return Promise.resolve(new Response(JSON.stringify(base)));
+            if (url === "/api/home/sports") return new Promise((resolve) => {
+                window.releaseSports = () => resolve(new Response(JSON.stringify(update)));
+            });
+            throw new Error("Unexpected request: " + url);
+        };
+        m.homeLoad(true);
+    }""", [base, update])
+    pg.wait_for_function("window.releaseSports && window.__sp.HM.data")
+    assert pg.evaluate("window.__sp.HM.rows.map(r => r.id)") == ["nav", "fav"]
+    assert pg.evaluate("window.__sp.HM.data.favorites[0].game") is None
+    pg.evaluate("window.releaseSports()")
+    pg.wait_for_function("window.__sp.HM.rows.some(r => r.id === 'teams')")
+    assert pg.evaluate("window.__sp.HM.rows[window.__sp.HM.r].id") == "fav"
+    assert pg.evaluate("window.__sp.HM.data.favorites[0].game.id") == ev["id"]
+    pg.close()
+
+
+def test_home_older_server_uses_complete_response_without_sports_request(browser):
+    pg = browser.new_page(viewport={"width": 1280, "height": 720})
+    pg.route("**/*", Server(_data(int(time.time()))))
+    pg.goto(BASE + "/")
+    pg.wait_for_function("window.__sp")
+    game = _data(int(time.time()))["on_now"][0]
+    base = {"rows": ["sports"], "favorites": [], "teams": [], "sports": [game], "recent": [],
+            "continue": [], "library_new": [], "recorded": [], "coming": []}
+    pg.evaluate("""(base) => {
+        const m = window.__sp;
+        m.S.mode = "live"; m.S.layer = ["home"]; m.S.settings = {};
+        m.HM.data = null; m.HM.rows = m.homeRows(base); m.HM.r = 0; m.HM.cols = {};
+        window.requests = [];
+        window.fetch = (url) => {
+            window.requests.push(url);
+            return Promise.resolve(new Response(JSON.stringify(base)));
+        };
+        m.homeLoad(true);
+    }""", base)
+    pg.wait_for_function("window.__sp.HM.data !== null")
+    assert pg.evaluate("window.__sp.HM.rows.map(r => r.id)") == ["nav", "sports"]
+    assert pg.evaluate("window.requests.length") == 1
+    pg.close()
+
+
+def test_home_refresh_retains_sports_on_failure_and_ignores_stale_updates(browser):
+    pg = browser.new_page(viewport={"width": 1280, "height": 720})
+    pg.route("**/*", Server(_data(int(time.time()))))
+    pg.goto(BASE + "/")
+    pg.wait_for_function("window.__sp")
+    game = _data(int(time.time()))["on_now"][0]
+    base = {"rows": ["sports"], "favorites": [{"number": 5, "now": {"start": 200, "stop": 300}, "game": None}],
+            "teams": [], "sports": [], "recent": [],
+            "continue": [], "library_new": [], "recorded": [], "coming": [], "sports_pending": True}
+    pg.evaluate("""([base, game]) => {
+        const m = window.__sp;
+        m.S.mode = "live"; m.S.layer = ["home"]; m.S.settings = {};
+        m.HM.data = {...base, sports: [game], favorites: [{...base.favorites[0],
+            now: {start: 100, stop: 200}, game: game.event}]};
+        m.HM.rows = m.homeRows(m.HM.data); m.HM.r = 1; m.HM.cols = {};
+        window.sportsRequests = [];
+        window.fetch = (url) => {
+            if (url.startsWith("/api/home?")) return Promise.resolve(new Response(JSON.stringify(base)));
+            if (url === "/api/home/sports") return new Promise((resolve, reject) => {
+                window.sportsRequests.push({resolve, reject});
+            });
+            throw new Error("Unexpected request: " + url);
+        };
+        m.homeLoad();
+    }""", [base, game])
+    pg.wait_for_function("window.sportsRequests.length === 1")
+    assert pg.evaluate("window.__sp.HM.data.sports.length") == 1
+    assert pg.evaluate("window.__sp.HM.data.favorites[0].game") is None
+    pg.evaluate("window.sportsRequests[0].reject(new Error('offline'))")
+    pg.wait_for_function("document.querySelector('#toast').textContent.includes(\"Couldn't load Home sports\")")
+    assert pg.evaluate("window.__sp.HM.data.sports.length") == 1
+
+    pg.evaluate("() => { window.__sp.homeLoad(); }")
+    pg.wait_for_function("window.sportsRequests.length === 2")
+    pg.evaluate("() => { window.__sp.homeLoad(); }")
+    pg.wait_for_function("window.sportsRequests.length === 3")
+    pg.evaluate("""() => {
+        const response = (sports) => new Response(JSON.stringify({teams: [], sports, games_by_channel: {}}));
+        window.sportsRequests[2].resolve(response([]));
+    }""")
+    pg.wait_for_function("window.__sp.HM.data.sports.length === 0")
+    pg.evaluate("""(game) => window.sportsRequests[1].resolve(
+        new Response(JSON.stringify({teams: [], sports: [game], games_by_channel: {}})))""", game)
+    pg.wait_for_timeout(50)
+    assert pg.evaluate("window.__sp.HM.data.sports.length") == 0
+    pg.close()
 
 
 def test_live_now_has_the_big_game_cards_and_folds_replays_away(browser):
