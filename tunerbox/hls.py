@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import config
 from .probe import split_url
-from .streaming import NO_WINDOW, buffer_seconds, fast_probe, ffmpeg_bin, kill, play_args, track
+from .streaming import NO_WINDOW, buffer_seconds, ffmpeg_bin, kill, play_args, track
 
 log = logging.getLogger("tunerbox.hls")
 ROOT = Path(tempfile.gettempdir()) / "tunerbox-hls"
@@ -131,7 +131,7 @@ def timeshift_minutes(asked=None):
 
 def _cmd(raw_url, mode=None, buffer=0, pre=(), audio=None, timeshift=0):
     if raw_url is None:         # from a tuner on stdin: already in the right format
-        src = [*fast_probe(pipe=True), "-f", "mpegts", "-i", "pipe:0", "-c", "copy"]
+        src = ["-f", "mpegts", "-i", "pipe:0", "-c", "copy"]
     else:
         inp, vid, aud = play_args(raw_url, mode or config.get("video_mode", "copy"), buffer)
         maps = ["-map", "0:v:0?", "-map", f"0:a:{int(audio)}?"] if audio is not None else []    # a chosen audio track
@@ -298,9 +298,8 @@ async def wait_ready(sid, timeout=25.0):
             return False
         pl = s["dir"] / "index.m3u8"
         if pl.exists() and pl.read_text(errors="ignore").count(".ts") >= want:
-            log.info("HLS ready in %.1fs (%d segments%s, fast start %s): %s", time.monotonic() - s.get("t0", 0),
+            log.info("HLS ready in %.1fs (%d segments%s): %s", time.monotonic() - s.get("t0", 0),
                      want, f", {s['timeshift']} min timeshift" if s.get("timeshift") else "",
-                     "on" if config.get("fast_start", False) else "off",
                      s.get("label") or (split_url(s["url"])[0][-60:] if s.get("url") else sid))
             return True
         if s["proc"].poll() is not None:

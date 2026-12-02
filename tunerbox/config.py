@@ -138,10 +138,6 @@ DEFAULTS = {
     # it can go back (hls.py keeps that much under the data folder, about 40 MB a minute at 5 Mbps). 0 = off,
     # the default, so a server keeps playing live TV as it always has until Setup turns it on.
     "timeshift_minutes": 0,
-    # Faster channel starts: ffmpeg gives up waiting for a live channel's missing track after 2 seconds
-    # instead of its usual 5 (streaming.fast_probe). Off by default: on a few channels it can miss an audio
-    # track that shows up late. The log times each start ("Tuner up", "HLS ready") to compare.
-    "fast_start": False,
     # Turn a TV screen off after this many hours without a button press (0 = never), and show a
     # screensaver this many minutes after it's off (0 = never). Neither happens while a recording
     # is running or a phone remote is open.
@@ -281,6 +277,7 @@ def load():
             if FROZEN and default_csv.exists() and not (DATA / "channels.csv").exists():
                 shutil.copy(default_csv, DATA / "channels.csv")
             user = _read_user()
+            user.pop("fast_start", None)
             _cache = _merge(DEFAULTS, user)
             if not _cache.get("hdhr_device_id"):
                 # installs from before this setting already told Plex "12345678": changing it would

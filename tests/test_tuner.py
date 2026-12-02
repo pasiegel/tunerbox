@@ -553,12 +553,12 @@ def test_tuners_list_shows_a_converted_copy_as_viewers_of_the_original(fake):
 
 
 def test_start_is_timed_once_in_the_log(fake, caplog):
-    # the "Tuner up" line, for comparing Setup's fast_start on and off: logged at the first keyframe, once
+    # the "Tuner up" line is logged at the first keyframe, once
     caplog.set_level("INFO", logger="tunerbox.tuner")
     a = tuner.join("fake:1000:0.05:0", "copy", name="tv1")
     _read(a, 60000)
     ups = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Tuner up")]
-    assert len(ups) == 1 and "first keyframe" in ups[0] and "fast start off" in ups[0]
+    assert len(ups) == 1 and "first keyframe" in ups[0] and "Tuner up (copy):" in ups[0]
     a.close()
 
 

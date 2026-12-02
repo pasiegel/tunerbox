@@ -324,9 +324,9 @@ class Tuner:
             subs = list(self.subs)
         if cuts and not self.timed:
             self.timed = True
-            log.info("Tuner up (%s%s): first data %.1fs, first keyframe %.1fs, fast start %s: %s", self.mode,
+            log.info("Tuner up (%s%s): first data %.1fs, first keyframe %.1fs: %s", self.mode,
                      ", converting" if self.parent else "", self.first_data or 0, now - self.t0,
-                     "on" if config.get("fast_start", False) else "off", split_url(self.url)[0][-60:])
+                     split_url(self.url)[0][-60:])
         self.sent += len(buf)
         # A viewer alone on its tuner slows the tuner down instead of being dropped, as before shared
         # tuners: at startup the guide refresh can starve the server just as the provider's first
@@ -476,7 +476,6 @@ def derive_cmd(mode, audio):
     vid = streaming.video_args(mode)
     aud = ["-c:a", "aac", "-ac", "2", "-b:a", "192k"] if audio == "aac" else ["-c:a", "copy"]
     return [streaming.ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-nostdin",
-            *streaming.fast_probe(pipe=True),
             "-fflags", "+genpts+discardcorrupt", "-f", "mpegts", "-i", "pipe:0",
             "-sn", "-dn", *vid, *aud, "-f", "mpegts", "-mpegts_flags", "+resend_headers", "pipe:1"]
 
