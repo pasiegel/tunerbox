@@ -399,7 +399,7 @@ def api_search(q: str = ""):
 def api_sports(tab: str = ""):
     if tab not in ("", "now", "up", "ch", "ev"):
         raise HTTPException(400, "Unknown tab")
-    return sports.overview(tab)
+    return sports.overview(tab, why="screen")
 
 
 @app.get("/api/sports/leagues")

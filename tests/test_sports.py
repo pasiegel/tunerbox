@@ -536,3 +536,21 @@ def test_guide_team_names_without_the_scoreboard():
 def test_short_title():
     assert scoreboard.short_title(_game(1, "nfl", 0, EAGLES, COWBOYS)) == "Cowboys at Eagles"
     assert scoreboard.short_title(_game(1, "mls", 0, EAGLES, COWBOYS)) == "Eagles vs Cowboys"
+
+
+def test_screen_overview_logs_where_the_time_went(caplog):
+    # a TV opening Sports & Events: one line saying how long each part took (a slow screen can be explained)
+    import logging
+    with caplog.at_level(logging.INFO, logger="tunerbox.sports"):
+        sports.overview(why="screen")
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Sports & Events")]
+    for part in ("for screen:", "scoreboard", "guide shows", "fight cards", "channels", "event groups"):
+        assert part in line, part
+
+
+def test_home_overview_is_quiet_when_quick(caplog, monkeypatch):
+    import logging
+    monkeypatch.setattr(sports, "SLOW_OVERVIEW", 60.0)
+    with caplog.at_level(logging.INFO, logger="tunerbox.sports"):
+        sports.overview("now")
+    assert not [r for r in caplog.records if r.getMessage().startswith("Sports & Events")]

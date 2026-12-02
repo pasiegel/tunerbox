@@ -17,7 +17,7 @@ import time
 
 from rapidfuzz import fuzz, process
 
-from . import config, db, epg, fightdb, guide, probe, scoreboard
+from . import config, db, epg, fightdb, guide, probe, scoreboard, timing
 from .text import is_foreign, norm
 
 log = logging.getLogger("tunerbox.sports")
@@ -531,13 +531,19 @@ def _ch_num(p):
     return p["ch"]["number"] if p["ch"] else 10 ** 9
 
 
-def _games(now, later=True):
-    """(on now, coming up). later=False: only On Now is wanted, coming up is left incomplete."""
+def _games(now, later=True, steps=None):
+    """(on now, coming up). later=False: only On Now is wanted, coming up is left incomplete.
+    steps: a timing.Steps to lap each part on (overview() logs where the time went)."""
+    lap = steps.lap if steps else (lambda what: None)
     evs = scoreboard.events(now - 8 * 3600, now + 2 * 86400)
+    lap(f"scoreboard ({len(evs)} games)")
     progs = _sport_programs(now, now + 2 * 86400, evs, later)
+    lap(f"guide shows ({len(progs)})")
     progs.sort(key=lambda p: (p["start"] > now, p["start"] if p["start"] > now else 0, p["ch"]["number"]))
     progs, taken = _one_per_game(progs, now)
+    lap("one per game")
     finder = _feed_finder() if evs else None
+    lap("feed finder")
     by_id = {e["id"]: e for e in evs}
     progs = _dedupe(progs, now)
     # A game on a channel may be on an event feed too. The guide only says what the channel is
@@ -546,8 +552,11 @@ def _games(now, later=True):
         if p.get("event"):
             p["feeds"] = _game_feeds(finder, by_id[p["event"]["id"]])
             p["feed"] = p["feeds"][0] if p["feeds"] else None       # the first choice
+    lap("event feeds for games")
     progs += _game_items(evs, taken, now, finder)
+    lap("games without a listing")
     progs += _fight_cards(progs, now)
+    lap("fight cards")
     on_now = [p for p in progs if p["start"] <= now]
     upcoming = sorted((p for p in progs if p["start"] > now), key=lambda p: (p["start"], _ch_num(p)))[:300]
     for p in on_now + upcoming:
@@ -561,6 +570,7 @@ def _games(now, later=True):
     # LIVE first; favorite teams first within LIVE and ON, then playable rows and earliest start.
     on_now.sort(key=lambda p: (not p["is_live"], not _fav(p), not (p["ch"] or p.get("feed")), p["start"],
                                not p["sport"], p["sport"], _natural(p["title"]), _ch_num(p)))
+    lap("headings and order")
     return on_now, upcoming
 
 
@@ -601,21 +611,31 @@ def _channels_now(now):
     return sports_ch
 
 
-def overview(tab=""):
+SLOW_OVERVIEW = 1.0     # seconds: a warm-up or Home's lookup slower than this is logged too
+
+
+def overview(tab="", why=""):
     """The Sports screen. `tab` ('now', 'up', 'ch' or 'ev') gives just that tab's list, so the
-    screen can show the tab it opens on first and fetch the others afterwards."""
+    screen can show the tab it opens on first and fetch the others afterwards. `why`: who asked
+    ("screen" for a TV's Sports & Events, always logged with where the time went; otherwise only
+    when it took longer than SLOW_OVERVIEW)."""
     now = int(time.time())
+    steps = timing.Steps()
     out = {}
     if tab in ("", "now", "up"):
-        on_now, upcoming = _games(now, later=tab != "now")
+        on_now, upcoming = _games(now, later=tab != "now", steps=steps)
         if tab != "up":
             out["on_now"] = on_now
         if tab != "now":
             out["upcoming"] = upcoming
     if tab in ("", "ch"):
         out["channels"] = _channels_now(now)
+        steps.lap(f"channels ({len(out['channels'])})")
     if tab in ("", "ev"):
         out["groups"] = [{k: v for k, v in g.items() if k != "feeds"} for g in event_groups()]
+        steps.lap(f"event groups ({len(out['groups'])})")
+    if why == "screen" or steps.total() >= SLOW_OVERVIEW:
+        log.info("Sports & Events%s for %s: %s", f" ({tab})" if tab else "", why or "Home / alerts / warm-up", steps)
     return out
 
 
@@ -636,7 +656,7 @@ def warm(now=None):
 
     def work():
         try:
-            overview()
+            overview(why="warm-up")
         except Exception:  # noqa: BLE001
             log.exception("sports warm-up")
         finally:
