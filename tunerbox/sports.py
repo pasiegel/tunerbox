@@ -209,7 +209,7 @@ def is_sports_channel(c):
                                          or is_foreign(c["name"]))
 
 
-@functools.lru_cache(maxsize=4096)
+@functools.lru_cache(maxsize=65536)     # keyed by (group, feed name): a big provider has thousands
 def group_kind(grp, name=""):
     """'ppv', 'events' or None for a playlist group (falls back to the stream name)."""
     if grp and NOT_EVENTS.search(grp):
@@ -248,37 +248,64 @@ def _sport_programs(start, stop, evs=(), later=True):
     matched = scoreboard.match_programs(evs, by_epg, lo, stop, sport_of=sport_type,
                                         cache_key=(id(_base()), db.get_meta("epg_updated", "")))
     by_id = {e["id"]: e for e in evs}
-    # Every listing on a channel in the lineup, categories or not (wrestling is often filed under nothing):
-    # only the lineup's channels are read, a few hundred at a time, not the whole guide.
-    rows, keys = [], list(by_epg)
-    for i in range(0, len(keys), 400):
-        part = keys[i:i + 400]
-        rows += db.rows(f"SELECT * FROM programs WHERE channel IN ({','.join('?' * len(part))}) AND stop > ? AND start < ?",
-                        (*part, start, stop if later else start + 1))
+    hi = stop if later else start + 1
+    rows = [p for p in _sport_rows(by_epg, start, stop) if p["stop"] > start and p["start"] < hi]
     have = {(p["channel"], p["start"]) for p in rows}
-    with db.conn() as con:          # the matched listings that query left out (no category, or already over)
-        for k in matched.keys() - have:
-            r = con.execute("SELECT * FROM programs WHERE channel=? AND start=?", k).fetchone()
-            if r:
-                rows.append(dict(r))
+    missing = matched.keys() - have
+    if missing:
+        with db.conn() as con:      # matched games _sport_rows left out (no sports category, or already over)
+            for k in missing:
+                r = con.execute("SELECT * FROM programs WHERE channel=? AND start=?", k).fetchone()
+                if r:
+                    g = con.execute("SELECT genres FROM program_genres WHERE channel=? AND start=?", k).fetchone()
+                    rows.append({**dict(r), "genres": g[0] if g else ""})
     rows.sort(key=lambda p: p["start"])
-    genres = {(g["channel"], g["start"]): g["genres"] for g in db.rows(
-        "SELECT channel, start, genres FROM program_genres WHERE stop > ? AND start < ?", (lo, stop if later else start + 1))}
     out = []
-    for p in rows:
-        c = by_epg.get(p["channel"])
-        ev = by_id.get(matched.get((p["channel"], p["start"])))
-        g = {**p, "genres": genres.get((p["channel"], p["start"]), "")}
-        if not c or not (ev or is_sport_program(g)):
+    for g in rows:                  # every one a sports listing (_sport_rows) or a matched game
+        c = by_epg.get(g["channel"])
+        if not c:
             continue
-        q = dict(p)
-        q.pop("channel", None)
+        ev = by_id.get(matched.get((g["channel"], g["start"])))
+        q = {k: v for k, v in g.items() if k not in ("channel", "genres")}
         q["sport"] = sport_type(g)
         q["kind"] = program_kind(g)
         q["ch"] = _chan_out(c)
         q["game"] = ev
         out.append(q)
     return out
+
+
+_sr_cache = {"entry": None}     # (channel list, epg_updated, guide channels, time, lo, hi, rows): swapped whole
+SPORT_ROWS_TTL = 600            # local channels' and Gracenote's listings change without epg_updated
+
+
+def _sport_rows(by_epg, start, stop):
+    """Every sports listing (is_sport_program) on the lineup's guide channels between start and stop, with
+    its "genres". Every listing is read, categories or not (wrestling is often filed under nothing), and
+    checked against the sports patterns: tens of thousands of rows for two days of a big lineup, about half
+    a second. Which listings are sports only changes with the guide or the lineup, so the answer is kept for
+    a window an hour wider each way, until the guide is imported again, the channels change, or ten minutes
+    pass (warm() refreshes it in the background on that schedule). The rows are shared: callers copy them.
+    The entry is one tuple, replaced in one step, so a request and warm()'s thread never mix two of them."""
+    base, upd, chans = _base(), db.get_meta("epg_updated", ""), frozenset(by_epg)
+    e = _sr_cache["entry"]
+    if not (e and e[0] is base and e[1] == upd and e[2] == chans and time.time() - e[3] < SPORT_ROWS_TTL
+            and e[4] <= start and stop <= e[5]):
+        lo, hi = start - 3600, stop + 3600
+        keys, rows = list(by_epg), []
+        for i in range(0, len(keys), 400):          # only the lineup's channels, a few hundred at a time
+            part = keys[i:i + 400]
+            rows += db.rows(f"SELECT * FROM programs WHERE channel IN ({','.join('?' * len(part))}) AND stop > ? AND start < ?",
+                            (*part, lo, hi))
+        genres = {(g["channel"], g["start"]): g["genres"] for g in db.rows(
+            "SELECT channel, start, genres FROM program_genres WHERE stop > ? AND start < ?", (lo, hi))}
+        sport = []
+        for p in rows:
+            g = {**p, "genres": genres.get((p["channel"], p["start"]), "")}
+            if is_sport_program(g):
+                sport.append(g)
+        e = _sr_cache["entry"] = (base, upd, chans, time.time(), lo, hi, sport)
+    return e[6]
 
 
 OVERRUN = 4 * 3600
@@ -374,6 +401,7 @@ _fc_cache = {"key": None, "feeds": {}}
 
 def _fight_feeds(now):
     """{TheSportsDB show id: [event feeds named for it]}, worked out once a minute (the feeds are many)."""
+    fightdb._near(now)          # refresh its show list first, so the key below doesn't change during the pass
     key = (id(_base()), now // 60, fightdb._cache["t"])
     if _fc_cache["key"] != key:
         out = {}
@@ -389,22 +417,42 @@ def _fight_feeds(now):
     return _fc_cache["feeds"]
 
 
-def _scheduled_feed_rows(progs, existing, now):
-    """Upcoming sports named in PPV/event feed labels, when the label supplies a date and time."""
+_dated_memo = {}               # (feed name, group, regions, year) -> could it be a dated sports row (_dated_feeds)
+
+
+def _dated_feeds(now):
+    """(entries, by_title_time): the event feeds whose names give a sport's date and time. The feeds are read
+    every time, so a renamed feed or a new status shows at once; whether a name can be one at all (not a
+    header, an event group in the regions picked, a dated sports title) never changes for that name, and
+    is remembered, so only the few dozen that are get parsed each time instead of thousands."""
+    regions, year = str(config.get("sports_regions", "US")), time.localtime(now).tm_year   # a date's year comes from now
+    if len(_dated_memo) > 200_000:
+        _dated_memo.clear()
     entries, by_title_time = [], {}
     for r in _event_rows():
         name = r["name"] or ""
-        if (HEADER.search(name) or not group_kind(r["grp"], name) or not in_region(r["grp"])):
+        k = (name, r["grp"], regions, year)
+        maybe = _dated_memo.get(k)
+        if maybe is None:
+            maybe = _dated_memo[k] = bool(
+                not HEADER.search(name) and group_kind(r["grp"], name) and in_region(r["grp"])
+                and (d := fightdb.feed_schedule(name, now))
+                and is_sport_program({"title": d["title"], "category": "", "genres": ""}))
+        if not maybe:
             continue
         details = fightdb.feed_schedule(name, now)
-        if not details or not is_sport_program({"title": details["title"], "category": "", "genres": ""}):
-            continue
         details.update(feed={**_feed_out(r), "kind": group_kind(r["grp"], name)},
                        sport=sport_type({"title": details["title"]}))
         title_key = norm(details["title"]) or details["title"].lower()
         group_key = (title_key, details["hour"], details["minute"])
         entries.append((details, group_key))
         by_title_time.setdefault(group_key, []).append(details)
+    return entries, by_title_time
+
+
+def _scheduled_feed_rows(progs, existing, now):
+    """Upcoming sports named in PPV/event feed labels, when the label supplies a date and time."""
+    entries, by_title_time = _dated_feeds(now)
 
     represented = {f["key"] for p in existing for f in p.get("feeds", [])}
     prog_starts = {}
