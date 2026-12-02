@@ -17,7 +17,7 @@ import time
 
 from rapidfuzz import fuzz, process
 
-from . import config, db, epg, fightdb, guide, probe, scoreboard
+from . import config, db, epg, fightdb, guide, probe, scoreboard, timing
 from .text import is_foreign, norm
 
 log = logging.getLogger("tunerbox.sports")
@@ -148,6 +148,10 @@ SHOW_GENRE = re.compile(r"talk|news|magazine|documentar|non-event|interview|anal
 REPLAY_GENRE = re.compile(r"classic", re.I)
 _YEAR = re.compile(r"\b(19[5-9]\d|20[0-4]\d)\b")
 LIVE_TITLE = re.compile(r"^\W*live\b", re.I)
+# Wrestling and fight shows: the guide rarely flags them Live (Gracenote marks AEW Dynamite only "New"),
+# but a first run of one usually is live, so a new airing counts as live. A taped one (Collision, some
+# WWE) shows LIVE too, which is the lesser evil next to a live Dynamite showing plain ON.
+NEW_IS_LIVE = {"Wrestling", "MMA", "Boxing"}
 
 
 def program_kind(p, genres="", now=None):
@@ -162,6 +166,8 @@ def program_kind(p, genres="", now=None):
     if REPLAY_TITLE.search(title) or REPLAY_GENRE.search(cats) or (year and int(year.group(1)) < this_year - 1):
         return "replay"
     if p.get("is_live") or LIVE_TITLE.search(title):
+        return "live"
+    if p.get("is_new") and sport_type(p) in NEW_IS_LIVE:
         return "live"
     return "on"
 
@@ -209,7 +215,7 @@ def is_sports_channel(c):
                                          or is_foreign(c["name"]))
 
 
-@functools.lru_cache(maxsize=4096)
+@functools.lru_cache(maxsize=65536)     # keyed by (group, feed name): a big provider has thousands
 def group_kind(grp, name=""):
     """'ppv', 'events' or None for a playlist group (falls back to the stream name)."""
     if grp and NOT_EVENTS.search(grp):
@@ -248,37 +254,64 @@ def _sport_programs(start, stop, evs=(), later=True):
     matched = scoreboard.match_programs(evs, by_epg, lo, stop, sport_of=sport_type,
                                         cache_key=(id(_base()), db.get_meta("epg_updated", "")))
     by_id = {e["id"]: e for e in evs}
-    # Every listing on a channel in the lineup, categories or not (wrestling is often filed under nothing):
-    # only the lineup's channels are read, a few hundred at a time, not the whole guide.
-    rows, keys = [], list(by_epg)
-    for i in range(0, len(keys), 400):
-        part = keys[i:i + 400]
-        rows += db.rows(f"SELECT * FROM programs WHERE channel IN ({','.join('?' * len(part))}) AND stop > ? AND start < ?",
-                        (*part, start, stop if later else start + 1))
+    hi = stop if later else start + 1
+    rows = [p for p in _sport_rows(by_epg, start, stop) if p["stop"] > start and p["start"] < hi]
     have = {(p["channel"], p["start"]) for p in rows}
-    with db.conn() as con:          # the matched listings that query left out (no category, or already over)
-        for k in matched.keys() - have:
-            r = con.execute("SELECT * FROM programs WHERE channel=? AND start=?", k).fetchone()
-            if r:
-                rows.append(dict(r))
+    missing = matched.keys() - have
+    if missing:
+        with db.conn() as con:      # matched games _sport_rows left out (no sports category, or already over)
+            for k in missing:
+                r = con.execute("SELECT * FROM programs WHERE channel=? AND start=?", k).fetchone()
+                if r:
+                    g = con.execute("SELECT genres FROM program_genres WHERE channel=? AND start=?", k).fetchone()
+                    rows.append({**dict(r), "genres": g[0] if g else ""})
     rows.sort(key=lambda p: p["start"])
-    genres = {(g["channel"], g["start"]): g["genres"] for g in db.rows(
-        "SELECT channel, start, genres FROM program_genres WHERE stop > ? AND start < ?", (lo, stop if later else start + 1))}
     out = []
-    for p in rows:
-        c = by_epg.get(p["channel"])
-        ev = by_id.get(matched.get((p["channel"], p["start"])))
-        g = {**p, "genres": genres.get((p["channel"], p["start"]), "")}
-        if not c or not (ev or is_sport_program(g)):
+    for g in rows:                  # every one a sports listing (_sport_rows) or a matched game
+        c = by_epg.get(g["channel"])
+        if not c:
             continue
-        q = dict(p)
-        q.pop("channel", None)
+        ev = by_id.get(matched.get((g["channel"], g["start"])))
+        q = {k: v for k, v in g.items() if k not in ("channel", "genres")}
         q["sport"] = sport_type(g)
         q["kind"] = program_kind(g)
         q["ch"] = _chan_out(c)
         q["game"] = ev
         out.append(q)
     return out
+
+
+_sr_cache = {"entry": None}     # (channel list, epg_updated, guide channels, time, lo, hi, rows): swapped whole
+SPORT_ROWS_TTL = 600            # local channels' and Gracenote's listings change without epg_updated
+
+
+def _sport_rows(by_epg, start, stop):
+    """Every sports listing (is_sport_program) on the lineup's guide channels between start and stop, with
+    its "genres". Every listing is read, categories or not (wrestling is often filed under nothing), and
+    checked against the sports patterns: tens of thousands of rows for two days of a big lineup, about half
+    a second. Which listings are sports only changes with the guide or the lineup, so the answer is kept for
+    a window an hour wider each way, until the guide is imported again, the channels change, or ten minutes
+    pass (warm() refreshes it in the background on that schedule). The rows are shared: callers copy them.
+    The entry is one tuple, replaced in one step, so a request and warm()'s thread never mix two of them."""
+    base, upd, chans = _base(), db.get_meta("epg_updated", ""), frozenset(by_epg)
+    e = _sr_cache["entry"]
+    if not (e and e[0] is base and e[1] == upd and e[2] == chans and time.time() - e[3] < SPORT_ROWS_TTL
+            and e[4] <= start and stop <= e[5]):
+        lo, hi = start - 3600, stop + 3600
+        keys, rows = list(by_epg), []
+        for i in range(0, len(keys), 400):          # only the lineup's channels, a few hundred at a time
+            part = keys[i:i + 400]
+            rows += db.rows(f"SELECT * FROM programs WHERE channel IN ({','.join('?' * len(part))}) AND stop > ? AND start < ?",
+                            (*part, lo, hi))
+        genres = {(g["channel"], g["start"]): g["genres"] for g in db.rows(
+            "SELECT channel, start, genres FROM program_genres WHERE stop > ? AND start < ?", (lo, hi))}
+        sport = []
+        for p in rows:
+            g = {**p, "genres": genres.get((p["channel"], p["start"]), "")}
+            if is_sport_program(g):
+                sport.append(g)
+        e = _sr_cache["entry"] = (base, upd, chans, time.time(), lo, hi, sport)
+    return e[6]
 
 
 OVERRUN = 4 * 3600
@@ -374,6 +407,7 @@ _fc_cache = {"key": None, "feeds": {}}
 
 def _fight_feeds(now):
     """{TheSportsDB show id: [event feeds named for it]}, worked out once a minute (the feeds are many)."""
+    fightdb._near(now)          # refresh its show list first, so the key below doesn't change during the pass
     key = (id(_base()), now // 60, fightdb._cache["t"])
     if _fc_cache["key"] != key:
         out = {}
@@ -389,22 +423,42 @@ def _fight_feeds(now):
     return _fc_cache["feeds"]
 
 
-def _scheduled_feed_rows(progs, existing, now):
-    """Upcoming sports named in PPV/event feed labels, when the label supplies a date and time."""
+_dated_memo = {}               # (feed name, group, regions, year) -> could it be a dated sports row (_dated_feeds)
+
+
+def _dated_feeds(now):
+    """(entries, by_title_time): the event feeds whose names give a sport's date and time. The feeds are read
+    every time, so a renamed feed or a new status shows at once; whether a name can be one at all (not a
+    header, an event group in the regions picked, a dated sports title) never changes for that name, and
+    is remembered, so only the few dozen that are get parsed each time instead of thousands."""
+    regions, year = str(config.get("sports_regions", "US")), time.localtime(now).tm_year   # a date's year comes from now
+    if len(_dated_memo) > 200_000:
+        _dated_memo.clear()
     entries, by_title_time = [], {}
     for r in _event_rows():
         name = r["name"] or ""
-        if (HEADER.search(name) or not group_kind(r["grp"], name) or not in_region(r["grp"])):
+        k = (name, r["grp"], regions, year)
+        maybe = _dated_memo.get(k)
+        if maybe is None:
+            maybe = _dated_memo[k] = bool(
+                not HEADER.search(name) and group_kind(r["grp"], name) and in_region(r["grp"])
+                and (d := fightdb.feed_schedule(name, now))
+                and is_sport_program({"title": d["title"], "category": "", "genres": ""}))
+        if not maybe:
             continue
         details = fightdb.feed_schedule(name, now)
-        if not details or not is_sport_program({"title": details["title"], "category": "", "genres": ""}):
-            continue
         details.update(feed={**_feed_out(r), "kind": group_kind(r["grp"], name)},
                        sport=sport_type({"title": details["title"]}))
         title_key = norm(details["title"]) or details["title"].lower()
         group_key = (title_key, details["hour"], details["minute"])
         entries.append((details, group_key))
         by_title_time.setdefault(group_key, []).append(details)
+    return entries, by_title_time
+
+
+def _scheduled_feed_rows(progs, existing, now):
+    """Upcoming sports named in PPV/event feed labels, when the label supplies a date and time."""
+    entries, by_title_time = _dated_feeds(now)
 
     represented = {f["key"] for p in existing for f in p.get("feeds", [])}
     prog_starts = {}
@@ -531,13 +585,19 @@ def _ch_num(p):
     return p["ch"]["number"] if p["ch"] else 10 ** 9
 
 
-def _games(now, later=True):
-    """(on now, coming up). later=False: only On Now is wanted, coming up is left incomplete."""
+def _games(now, later=True, steps=None):
+    """(on now, coming up). later=False: only On Now is wanted, coming up is left incomplete.
+    steps: a timing.Steps to lap each part on (overview() logs where the time went)."""
+    lap = steps.lap if steps else (lambda what: None)
     evs = scoreboard.events(now - 8 * 3600, now + 2 * 86400)
+    lap(f"scoreboard ({len(evs)} games)")
     progs = _sport_programs(now, now + 2 * 86400, evs, later)
+    lap(f"guide shows ({len(progs)})")
     progs.sort(key=lambda p: (p["start"] > now, p["start"] if p["start"] > now else 0, p["ch"]["number"]))
     progs, taken = _one_per_game(progs, now)
+    lap("one per game")
     finder = _feed_finder() if evs else None
+    lap("feed finder")
     by_id = {e["id"]: e for e in evs}
     progs = _dedupe(progs, now)
     # A game on a channel may be on an event feed too. The guide only says what the channel is
@@ -546,8 +606,11 @@ def _games(now, later=True):
         if p.get("event"):
             p["feeds"] = _game_feeds(finder, by_id[p["event"]["id"]])
             p["feed"] = p["feeds"][0] if p["feeds"] else None       # the first choice
+    lap("event feeds for games")
     progs += _game_items(evs, taken, now, finder)
+    lap("games without a listing")
     progs += _fight_cards(progs, now)
+    lap("fight cards")
     on_now = [p for p in progs if p["start"] <= now]
     upcoming = sorted((p for p in progs if p["start"] > now), key=lambda p: (p["start"], _ch_num(p)))[:300]
     for p in on_now + upcoming:
@@ -559,8 +622,9 @@ def _games(now, later=True):
         if p.get("fight") and not p["matchup"]:         # a wrestling or fight card: its first match
             p["matchup"] = p["fight"]["main"]
     # LIVE first; favorite teams first within LIVE and ON, then playable rows and earliest start.
-    on_now.sort(key=lambda p: (not p["is_live"], not _fav(p), not (p["ch"] or p.get("feed")), p["start"],
+    on_now.sort(key=lambda p: (not (p["is_live"] or p["kind"] == "live"), not _fav(p), not (p["ch"] or p.get("feed")), p["start"],
                                not p["sport"], p["sport"], _natural(p["title"]), _ch_num(p)))
+    lap("headings and order")
     return on_now, upcoming
 
 
@@ -601,21 +665,31 @@ def _channels_now(now):
     return sports_ch
 
 
-def overview(tab=""):
+SLOW_OVERVIEW = 1.0     # seconds: a warm-up or Home's lookup slower than this is logged too
+
+
+def overview(tab="", why=""):
     """The Sports screen. `tab` ('now', 'up', 'ch' or 'ev') gives just that tab's list, so the
-    screen can show the tab it opens on first and fetch the others afterwards."""
+    screen can show the tab it opens on first and fetch the others afterwards. `why`: who asked
+    ("screen" for a TV's Sports & Events, always logged with where the time went; otherwise only
+    when it took longer than SLOW_OVERVIEW)."""
     now = int(time.time())
+    steps = timing.Steps()
     out = {}
     if tab in ("", "now", "up"):
-        on_now, upcoming = _games(now, later=tab != "now")
+        on_now, upcoming = _games(now, later=tab != "now", steps=steps)
         if tab != "up":
             out["on_now"] = on_now
         if tab != "now":
             out["upcoming"] = upcoming
     if tab in ("", "ch"):
         out["channels"] = _channels_now(now)
+        steps.lap(f"channels ({len(out['channels'])})")
     if tab in ("", "ev"):
         out["groups"] = [{k: v for k, v in g.items() if k != "feeds"} for g in event_groups()]
+        steps.lap(f"event groups ({len(out['groups'])})")
+    if why == "screen" or steps.total() >= SLOW_OVERVIEW:
+        log.info("Sports & Events%s for %s: %s", f" ({tab})" if tab else "", why or "Home / alerts / warm-up", steps)
     return out
 
 
@@ -636,7 +710,7 @@ def warm(now=None):
 
     def work():
         try:
-            overview()
+            overview(why="warm-up")
         except Exception:  # noqa: BLE001
             log.exception("sports warm-up")
         finally:

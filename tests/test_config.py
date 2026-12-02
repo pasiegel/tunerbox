@@ -19,6 +19,15 @@ def test_existing_install_keeps_legacy_device_id(fresh_data):
     assert config.get("port") == 9000
 
 
+def test_removed_fast_start_setting_is_dropped(fresh_data):
+    (fresh_data / "settings.json").write_text(json.dumps({"fast_start": True}))
+    settings = config.load()
+    saved = json.loads((fresh_data / "settings.json").read_text())
+    assert "fast_start" not in settings and "fast_start" not in saved
+    with pytest.raises(ValueError, match="Unknown setting"):
+        config.clean_changes({"fast_start": True}, from_pc=True)
+
+
 def test_device_ids_are_valid_and_random():
     ids = {config.new_device_id() for _ in range(200)}
     assert len(ids) > 190

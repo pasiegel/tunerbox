@@ -453,6 +453,19 @@ def test_program_kind(title, category, genres, is_live, want):
     assert sports.program_kind({"title": title, "category": category, "is_live": is_live}, genres) == want
 
 
+@pytest.mark.parametrize("title, category, is_new, want", [
+    ("All Elite Wrestling: Dynamite", "", 1, "live"),          # Gracenote: "New", never "Live"
+    ("All Elite Wrestling: Dynamite", "", 0, "on"),            # a repeat
+    ("UFC Fight Night", "Sports", 1, "live"),
+    ("Top Rank Boxing", "Sports", 1, "live"),
+    ("NBA Basketball", "Sports", 1, "on"),                     # only wrestling and fights: a new game can be taped
+    ("WWE Raw Recap", "Sports", 1, "show"),                    # a show about it stays a show
+    ("TNA No Surrender 2012", "Special", 1, "replay"),
+])
+def test_program_kind_new_fight_show_is_live(title, category, is_new, want):
+    assert sports.program_kind({"title": title, "category": category, "is_live": 0, "is_new": is_new}) == want
+
+
 
 def _live(league, home, away, period, clock):
     return {"league": league, "state": "in", "home": {"score": str(home)}, "away": {"score": str(away)},
@@ -536,3 +549,87 @@ def test_guide_team_names_without_the_scoreboard():
 def test_short_title():
     assert scoreboard.short_title(_game(1, "nfl", 0, EAGLES, COWBOYS)) == "Cowboys at Eagles"
     assert scoreboard.short_title(_game(1, "mls", 0, EAGLES, COWBOYS)) == "Eagles vs Cowboys"
+
+
+def test_screen_overview_logs_where_the_time_went(caplog):
+    # a TV opening Sports & Events: one line saying how long each part took (a slow screen can be explained)
+    import logging
+    with caplog.at_level(logging.INFO, logger="tunerbox.sports"):
+        sports.overview(why="screen")
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Sports & Events")]
+    for part in ("for screen:", "scoreboard", "guide shows", "fight cards", "channels", "event groups"):
+        assert part in line, part
+
+
+def test_home_overview_is_quiet_when_quick(caplog, monkeypatch):
+    import logging
+    monkeypatch.setattr(sports, "SLOW_OVERVIEW", 60.0)
+    with caplog.at_level(logging.INFO, logger="tunerbox.sports"):
+        sports.overview("now")
+    assert not [r for r in caplog.records if r.getMessage().startswith("Sports & Events")]
+
+
+# ---- the guide's sports listings are kept between requests (_sport_rows)
+
+def _one_channel(title, start, stop, category="Sports"):
+    sid = db.run("INSERT INTO sources(name, type, url) VALUES ('p', 'm3u', 'http://x')")
+    db.run("INSERT INTO streams(key, source_id, name, url) VALUES ('k2', ?, 'C2', 'http://s')", (sid,))
+    db.run("INSERT INTO lineup(number, name) VALUES (2, 'C2')")
+    db.run("INSERT INTO mappings(number, stream_key, mode) VALUES (2, 'k2', 'manual')")
+    db.run("INSERT INTO programs(channel, start, stop, title, category) VALUES ('gn:2', ?, ?, ?, ?)",
+           (start, stop, title, category))
+    guide.invalidate()
+
+
+def _titles(tab):
+    out = sports.overview(tab)
+    return [p["title"] for p in out.get("on_now", []) + out.get("upcoming", [])]
+
+
+def test_kept_sports_listings_follow_a_guide_import():
+    now = int(time.time())
+    _one_channel("NHL Hockey", now - 600, now + 3600)
+    assert _titles("") == ["NHL Hockey"]
+    db.run("INSERT INTO programs(channel, start, stop, title, category) VALUES ('gn:2', ?, ?, 'NBA Basketball', 'Sports')",
+           (now + 3600, now + 7200))
+    assert _titles("") == ["NHL Hockey"]                         # kept: the guide hasn't been imported again
+    db.set_meta("epg_updated", now + 1)
+    assert _titles("") == ["NHL Hockey", "NBA Basketball"]
+
+
+def test_kept_sports_listings_follow_channel_changes_and_expire(monkeypatch):
+    now = int(time.time())
+    _one_channel("NHL Hockey", now - 600, now + 3600)
+    assert _titles("") == ["NHL Hockey"]
+    db.run("UPDATE programs SET title='MLB Baseball'")
+    guide.invalidate()                                          # a channel changed: the list is new
+    assert _titles("") == ["MLB Baseball"]
+    db.run("UPDATE programs SET title='NFL Football'")
+    later = time.time() + sports.SPORT_ROWS_TTL + 1
+    monkeypatch.setattr(sports.time, "time", lambda: later)     # local channels change without epg_updated
+    assert _titles("now") == ["NFL Football"]
+
+
+def test_kept_sports_listings_are_shared_by_the_tabs_and_not_changed_by_them():
+    now = int(time.time())
+    _one_channel("NHL Hockey", now - 600, now + 3600)
+    _one = sports.overview("now")["on_now"][0]
+    rows = list(sports._sr_cache["entry"][6])
+    sports.overview("up")
+    assert sports._sr_cache["entry"][6] == rows and "ch" not in rows[0] and "sport" not in rows[0]
+    assert "genres" not in _one and "channel" not in _one             # the answer's keys are as they were
+
+
+def test_fight_feeds_are_worked_out_once_a_minute(monkeypatch):
+    from tunerbox import fightdb
+    calls = []
+    row = {"key": "f1", "name": "WWE Raw", "grp": "PPV", "logo": "", "status": "ok", "checked_at": 0, "src_type": "m3u"}
+    monkeypatch.setattr(sports, "_event_rows", lambda: calls.append(1) or [row])
+    monkeypatch.setattr(fightdb, "promotion_of", lambda name: "wwe")
+    monkeypatch.setattr(fightdb, "for_feed", lambda name, now: fightdb._near(now) and None)   # reads its show list
+    monkeypatch.setattr(fightdb, "_cache", {"t": 0, "evs": []})
+    now = int(time.time())
+    monkeypatch.setitem(sports._fc_cache, "key", None)
+    sports._fight_feeds(now)
+    sports._fight_feeds(now)            # the first pass used to change its own key (fightdb's list read): read twice
+    assert len(calls) == 1

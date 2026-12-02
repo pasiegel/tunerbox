@@ -144,20 +144,9 @@ def buffer_seconds(value=None):
     return max(0, min(v, 120))
 
 
-def fast_probe(pipe=False):
-    """ffmpeg input options for Setup's fast_start: look at less of a live channel before passing it on
-    (ffmpeg's default is 5 s / 5 MB). `pipe`: TunerBox's own MPEG-TS from a tuner, which starts at a keyframe
-    with its PAT/PMT, so even less will do. [] with fast_start off."""
-    if not config.get("fast_start", False):
-        return []
-    n = "500000" if pipe else "1000000"
-    return ["-probesize", n, "-analyzeduration", n]
-
-
-def input_args(raw_url, buffer=0, reconnect=True, fast=False):
+def input_args(raw_url, buffer=0, reconnect=True):
     """`reconnect`: keep trying a stream that drops (live TV, a movie playing); off for a one-off read, where
-    retrying an error only hides it until the read is given up on. `fast`: a live channel, which looks at
-    less of the stream before starting when Setup's fast_start is on (fast_probe)."""
+    retrying an error only hides it until the read is given up on."""
     url, headers = split_url(raw_url)
     args = []
     if url.lower().startswith("http"):               # newer ffmpeg refuses these options for files and udp://
@@ -173,8 +162,6 @@ def input_args(raw_url, buffer=0, reconnect=True, fast=False):
     # only the kinds of input a TV stream can be: a playlist entry can't make ffmpeg use its other
     # protocols (reading through concat:, subfile:, data:, or files named inside a remote playlist)
     args += ["-protocol_whitelist", protocols_for(url)]
-    if fast:
-        args += fast_probe()
     args += ["-fflags", "+genpts+discardcorrupt", "-i", url]
     return args
 
@@ -201,18 +188,18 @@ def video_args(mode=None):
     return ["-c:v", "copy"]
 
 
-def play_args(raw_url, mode=None, buffer=0, audio="aac", fast=False):
+def play_args(raw_url, mode=None, buffer=0, audio="aac"):
     """(input args, video args, audio args) for anything TunerBox plays: a playlist/tuner URL,
     or a local channel ('media:<id>')."""
     if raw_url.startswith("media:"):
         from . import media
         return media.ffmpeg_args(int(raw_url[6:]), buffer)
     a = ["-c:a", "aac", "-ac", "2", "-b:a", "192k"] if audio == "aac" else ["-c:a", "copy"]
-    return input_args(raw_url, buffer, fast=fast), video_args(mode), a
+    return input_args(raw_url, buffer), video_args(mode), a
 
 
 def live_cmd(raw_url, mode=None, audio="aac", buffer=0):
-    inp, vid, aud = play_args(raw_url, mode, buffer, audio, fast=True)
+    inp, vid, aud = play_args(raw_url, mode, buffer, audio)
     return [ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-nostdin",
             *inp, "-sn", "-dn", *vid, *aud,
             "-f", "mpegts", "-mpegts_flags", "+resend_headers", "pipe:1"]

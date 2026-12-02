@@ -65,6 +65,23 @@ ROKU_ROUTES = [
     ("POST", "/api/recordings/{rid}/progress"),
     ("DELETE", "/api/recordings/{rid}"),
     ("DELETE", "/api/reminders/{rid}"),
+    ("GET", "/api/home/sports"),        # Home's games and scores after the rest (a 404: Home without them)
+    # DVR (MainDvr.brs): the Record dialog, series settings, the Recordings screen, the guide's REC marks
+    ("GET", "/api/recordings"),
+    ("GET", "/api/rules"),
+    ("DELETE", "/api/rules/{rid}"),
+    # richakev's fork only: without for-program the Roku works from /api/recordings + /api/rules, and a rule
+    # without keep_last offers no retention settings
+    ("GET", "/api/recordings/for-program/{number}/{start}"),
+    ("POST", "/api/rules/{rid}"),
+    ("GET", "/api/rules/{rid}/retention"),
+    # "All connections in use" (MainDvr.brs busyAsk), and playback errors in tunerbox.log
+    ("GET", "/api/busy"),
+    ("POST", "/api/clientlog"),
+    # favorite teams' games popping up (MainAlerts.brs), and where else the game on a channel is (Switch feed)
+    ("GET", "/api/sports/alerts"),
+    ("GET", "/api/sports/places"),
+    ("GET", "/api/vod/peek/{version_id}"),
 ]
 
 
@@ -118,6 +135,32 @@ def test_guide_json_teams(client, monkeypatch):
     r = client.get("/guide.json?hours=12&teams=1").json()
     assert r["programs"] == plain["programs"]
     assert r["matchups"] == {"5": {"100": "Texas at Texas A&M"}, "6": {"100": "Texas at Texas A&M"}}
+
+
+def test_api_guide_programs_by_number(client, monkeypatch):
+    # GuideView.brs (the focused show) and LoadTask.brs (TunerBox 1.9.0 and older, which have no /guide.json)
+    # read {"<number>": [{start, stop, title, subtitle, descr, category, episode, rating, ...}]}. The JSON is
+    # made in the endpoint (off the event loop), and must be the same bytes FastAPI's own encoding sent.
+    import json
+    from fastapi.encoders import jsonable_encoder
+    from fastapi.responses import JSONResponse
+    from tunerbox import epg
+    monkeypatch.setattr(guide, "channels", lambda *a: [{"number": 5, "name": "Five", "epg": "x:a"}, {"number": 6, "name": "Six", "epg": ""}])
+    p = {"channel": "x:a", "start": 100, "stop": 200, "title": "Café – Noticias", "subtitle": None, "descr": "d \u2022 \"q\"",
+         "category": "News", "episode": "", "rating": "TV-G", "is_new": 1, "image": "", "score": 1.5}
+    monkeypatch.setattr(epg, "programs", lambda keys, a, b: {"x:a": [p]})
+    monkeypatch.setattr(sports, "guide_matchups", lambda chans, progs: {("x:a", 100): "Texas at Texas A&M"})
+    r = client.get("/api/guide?start=0&stop=300", headers={"Accept-Encoding": "identity"})
+    assert r.headers["content-type"] == "application/json"
+    got = r.json()
+    assert list(got) == ["5", "6"] and got["6"] == []
+    row = got["5"][0]
+    assert {k: row[k] for k in ("start", "stop", "title", "subtitle", "descr", "category", "episode", "rating")} == \
+        {"start": 100, "stop": 200, "title": "Café – Noticias", "subtitle": None, "descr": 'd \u2022 "q"',
+         "category": "News", "episode": "", "rating": "TV-G"}
+    assert {"matchup", "rec", "remind", "series", "genre"} <= set(row) and "channel" not in row
+    assert row["matchup"] == "Texas at Texas A&M"
+    assert r.content == JSONResponse(jsonable_encoder(json.loads(r.content))).body
 
 
 def test_channels_json_rows(client, monkeypatch):
@@ -394,3 +437,62 @@ def test_timeshift_playlist_length():
     assert size(hls._cmd(None)) == 8                      # unchanged without timeshift
     assert size(hls._cmd(None, buffer=10)) == 13
     assert size(hls._cmd(None, timeshift=30)) == 900      # 30 minutes of 2-second segments
+
+
+# ---------------------------------------------------------------- DVR (tunerbox-roku MainDvr.brs, HomeView.brs)
+REC_FIELDS = ("id", "number", "channel_name", "title", "subtitle", "episode", "descr", "start", "stop", "status",
+              "file", "position", "duration", "watched", "image", "error", "rule_id", "conflict")
+RULE_FIELDS = ("id", "title", "number", "new_only", "keep_last", "watched_days")
+
+
+def _rule_and_recording():
+    rid = db.run("INSERT INTO rules(title, number, new_only) VALUES ('Evening Show', 5, 0)")
+    rec = db.run("INSERT INTO recordings(number, channel_name, title, start, stop, status, file, rule_id) "
+                 "VALUES (5, 'Five', 'Evening Show', 1000, 4600, 'done', '/nowhere/a.ts', ?)", (rid,))
+    return rid, rec
+
+
+def test_recordings_rows_have_what_the_roku_reads(client):
+    # the Recordings screen's rows and tiles, the guide's REC marks, the older servers' Record dialog
+    _rule_and_recording()
+    (r,) = client.get("/api/recordings").json()
+    for key in REC_FIELDS:
+        assert key in r, key
+
+
+def test_recording_for_program_shape(client):
+    # MainDvr.brs showRecordDialog / dvrStatusLines: {recording, rule}, the recording with its padded times
+    rid, rec = _rule_and_recording()
+    d = client.get("/api/recordings/for-program/5/1000", params={"stop": 4600, "title": "Evening Show"}).json()
+    for key in ("rec_start", "rec_stop", "size", "playlist", "conflict", "id", "status", "file", "position", "watched"):
+        assert key in d["recording"], key
+    for key in RULE_FIELDS:
+        assert key in d["rule"], key
+    assert client.get("/api/recordings/for-program/6/1000").json() == {"recording": None, "rule": None}
+
+
+def test_rules_and_retention(client):
+    # MainDvr.brs seriesDialog (keep_last present: retention offered), seriesValue (preview), seriesSave
+    rid, _ = _rule_and_recording()
+    (u,) = client.get("/api/rules").json()
+    for key in RULE_FIELDS:
+        assert key in u, key
+    assert isinstance(client.get(f"/api/rules/{rid}/retention", params={"keep_last": 1}).json()["deleted"], int)
+    d = client.post(f"/api/rules/{rid}", json={"keep_last": 3}).json()
+    assert d["keep_last"] == 3 and isinstance(d["deleted"], int)
+    for key in RULE_FIELDS:
+        assert key in d, key
+
+
+def test_busy_lists_full_playlists(client):
+    # MainDvr.brs busyGot: {"full": []} when the failure wasn't the connection limit
+    assert client.get("/api/busy", params={"number": 5, "client": "roku-x"}).json() == {"full": []}
+
+
+def test_clientlog_takes_msg_and_ua(client):
+    assert client.post("/api/clientlog", json={"msg": "Roku can't play channel 5", "ua": "Roku 4800X"}).json() == {"ok": True}
+
+
+def test_sports_alerts_is_a_list(client):
+    # MainAlerts.brs alertsGot: the Sports screen's rows for the favorite teams' games
+    assert isinstance(client.get("/api/sports/alerts").json(), list)

@@ -21,7 +21,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTe
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import bundle, config, connections, https, db, dvr, epg, fightdb, gamestats, guide, hls, home, jobs, library, libtasks, lineup, logview, matcher, media, multiview, mvstream, remote, scoreboard, sources, sports, tracks, vod
+from . import bundle, compress, config, connections, https, db, dvr, epg, fightdb, gamestats, guide, hls, home, jobs, library, libtasks, lineup, logview, matcher, media, multiview, mvstream, remote, scoreboard, sources, sports, tracks, vod
 from . import streaming, tuner
 from .streaming import ffmpeg_stream, stop_client
 from . import reminders  # noqa: I001
@@ -139,7 +139,16 @@ def api_guide(start: int, stop: int, numbers: str = ""):
             p.pop("channel", None)
             lst.append(p)
         out[c["number"]] = lst
-    return out
+    return _json(out)
+
+
+def _json(obj):
+    """obj as JSON, the same bytes FastAPI's own JSONResponse would send, but turned into JSON here: this runs
+    on the worker thread a plain `def` endpoint runs on, while a returned dict is encoded on the event loop by
+    jsonable_encoder (about half a second for a 12-hour guide, holding up every stream meanwhile). Only for
+    plain JSON values (dicts, lists, str, int, float, bool, None)."""
+    return Response(json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode(),
+                    media_type="application/json")
 
 
 @app.get("/api/art/{number}/{start}")
@@ -399,7 +408,7 @@ def api_search(q: str = ""):
 def api_sports(tab: str = ""):
     if tab not in ("", "now", "up", "ch", "ev"):
         raise HTTPException(400, "Unknown tab")
-    return sports.overview(tab)
+    return sports.overview(tab, why="screen")
 
 
 @app.get("/api/sports/leagues")
@@ -2144,9 +2153,14 @@ def _page(name):
 
 
 @app.api_route("/static/tv.js", methods=["GET", "HEAD"])
-def tv_script():
-    """The TV page's script, joined from web/tv/*.js (see bundle.py)."""
-    return Response(bundle.tv_js(), media_type="text/javascript; charset=utf-8")
+def tv_script(request: Request):
+    """The TV page's script, joined from web/tv/*.js (see bundle.py). It's served no-cache like the other
+    static files, so the ETag lets the browser check it's unchanged and get a 304 instead of the whole script."""
+    text, tag = bundle.tv_js(), bundle.etag()
+    asked = [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]
+    if tag in asked:
+        return Response(status_code=304, headers={"ETag": tag})
+    return Response(text, media_type="text/javascript; charset=utf-8", headers={"ETag": tag})
 
 
 @app.middleware("http")
@@ -2214,3 +2228,4 @@ async def _other_sites(request: Request, call_next):
 
 
 app.mount("/static", StaticFiles(directory=config.WEB), name="static")
+app.add_middleware(compress.Gzip)      # added last, so it's outermost: it sees each answer as it goes out

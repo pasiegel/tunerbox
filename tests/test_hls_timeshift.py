@@ -87,3 +87,48 @@ def test_keep_alive_holds_only_timeshift_sessions(monkeypatch):
                                            "b": {"last": 0, "client": "c1"}})
     assert hls.keep_alive("c1") == 1
     assert hls._sessions["a"]["last"] > 0 and hls._sessions["b"]["last"] == 0
+
+
+def test_a_session_whose_close_fails_still_has_its_ffmpeg_stopped(tmp_path, monkeypatch):
+    killed = []
+    monkeypatch.setattr(hls, "kill", lambda p: killed.append(p))
+
+    class Bad:
+        def close(self):
+            raise OSError("taskkill failed")
+    d = tmp_path / "s1"
+    d.mkdir()
+    hls._sessions["s1"] = {"sub": Bad(), "proc": "ff1", "dir": d, "last": 0, "client": None}
+    try:
+        hls._stop("s1")
+    except OSError:
+        pass
+    assert killed == ["ff1"] and not d.exists() and "s1" not in hls._sessions
+
+
+def test_the_cleanup_thread_keeps_going_after_one_session_fails(tmp_path, monkeypatch):
+    stopped = []
+
+    class Done(BaseException):
+        pass
+    sleeps = []
+
+    def sleep(s):
+        sleeps.append(s)
+        if len(sleeps) > 1:
+            raise Done
+    monkeypatch.setattr(hls.time, "sleep", sleep)
+    monkeypatch.setattr(hls, "_trim_timeshift", lambda: None)
+
+    def stop(sid):
+        stopped.append(sid)
+        if sid == "bad":
+            raise OSError("taskkill failed")
+    monkeypatch.setattr(hls, "_stop", stop)
+    proc = type("P", (), {"poll": lambda self: None})()
+    monkeypatch.setattr(hls, "_sessions", {"bad": {"last": -10 ** 9, "proc": proc}, "good": {"last": -10 ** 9, "proc": proc}})
+    try:
+        hls._reap()
+    except Done:
+        pass
+    assert stopped == ["bad", "good"] and len(sleeps) == 2       # and it went round again

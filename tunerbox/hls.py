@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import config
 from .probe import split_url
-from .streaming import NO_WINDOW, buffer_seconds, fast_probe, ffmpeg_bin, kill, play_args, track
+from .streaming import NO_WINDOW, buffer_seconds, ffmpeg_bin, kill, play_args, track
 
 log = logging.getLogger("tunerbox.hls")
 ROOT = Path(tempfile.gettempdir()) / "tunerbox-hls"
@@ -131,7 +131,7 @@ def timeshift_minutes(asked=None):
 
 def _cmd(raw_url, mode=None, buffer=0, pre=(), audio=None, timeshift=0):
     if raw_url is None:         # from a tuner on stdin: already in the right format
-        src = [*fast_probe(pipe=True), "-f", "mpegts", "-i", "pipe:0", "-c", "copy"]
+        src = ["-f", "mpegts", "-i", "pipe:0", "-c", "copy"]
     else:
         inp, vid, aud = play_args(raw_url, mode or config.get("video_mode", "copy"), buffer)
         maps = ["-map", "0:v:0?", "-map", f"0:a:{int(audio)}?"] if audio is not None else []    # a chosen audio track
@@ -147,10 +147,14 @@ def _stop(sid):
     with _lock:
         s = _sessions.pop(sid, None)
     if s:
-        if s.get("sub"):
-            s["sub"].close()
-        kill(s["proc"])
-        shutil.rmtree(s["dir"], ignore_errors=True)
+        try:
+            if s.get("sub"):
+                s["sub"].close()            # gives the tuner's connection back
+        finally:                            # and ffmpeg goes even if that fails
+            try:
+                kill(s["proc"])
+            finally:
+                shutil.rmtree(s["dir"], ignore_errors=True)
 
 
 def stop_client(client):
@@ -172,9 +176,12 @@ def _reap():
             log.exception("timeshift trim")
         now = time.monotonic()
         for sid, s in list(_sessions.items()):
-            if now - s["last"] > IDLE or s["proc"].poll() is not None and now - s["last"] > 5:
-                log.info("HLS session %s ended", sid)
-                _stop(sid)
+            try:
+                if now - s["last"] > IDLE or s["proc"].poll() is not None and now - s["last"] > 5:
+                    log.info("HLS session %s ended", sid)
+                    _stop(sid)
+            except Exception:  # noqa: BLE001 - one bad session mustn't stop the cleanup of the others
+                log.exception("HLS session %s cleanup", sid)
 
 
 def start(raw_url, client=None, mode=None, buffer=None, pre=(), label="", source_id=None, audio=None, timeshift=0):
@@ -291,9 +298,8 @@ async def wait_ready(sid, timeout=25.0):
             return False
         pl = s["dir"] / "index.m3u8"
         if pl.exists() and pl.read_text(errors="ignore").count(".ts") >= want:
-            log.info("HLS ready in %.1fs (%d segments%s, fast start %s): %s", time.monotonic() - s.get("t0", 0),
+            log.info("HLS ready in %.1fs (%d segments%s): %s", time.monotonic() - s.get("t0", 0),
                      want, f", {s['timeshift']} min timeshift" if s.get("timeshift") else "",
-                     "on" if config.get("fast_start", False) else "off",
                      s.get("label") or (split_url(s["url"])[0][-60:] if s.get("url") else sid))
             return True
         if s["proc"].poll() is not None:

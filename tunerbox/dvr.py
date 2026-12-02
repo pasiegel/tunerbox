@@ -307,6 +307,9 @@ def _record_then_free(rec, streams, base):
         _busy.discard(rec["id"])
 
 
+GOOD_RUN = 60   # seconds of recording after which a dropout no longer counts against the retries
+
+
 def _record(rec, streams, base: Path):
     from .connections import Full, dvr_takes_over
     stop_at = rec["stop"] + int(config.get("dvr_pad_after", 180))
@@ -347,16 +350,20 @@ def _record(rec, streams, base: Path):
         waiting, take, logged = 0, False, False
         attempt += 1
         _active[rec["id"]] = sub
+        began = time.monotonic()
         try:
             _capture(sub, ts, stop_at)
         finally:
             sub.close()
+        ran = time.monotonic() - began
         err = sub.tuner.error()[-300:]
         if _active.pop(rec["id"], None) is None:
             break  # cancelled
         if int(time.time()) >= stop_at - 5:
             break
         log.warning("Recording %s interrupted (attempt %d): %s", rec["title"], attempt, err)
+        if ran >= GOOD_RUN:
+            attempt = 0                 # it recorded for a while: this dropout gets a full set of retries
         time.sleep(3)
     row = db.one("SELECT status, error FROM recordings WHERE id=?", (rec["id"],))
     if not row:                     # deleted while recording

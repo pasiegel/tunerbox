@@ -507,6 +507,16 @@ def refresh_source(src):
         return 0
     if src["type"] in ("xtream", "hdhomerun"):
         steps.lap(f"fetching {len(items)} entries")
+    if not items:
+        # An empty answer (HTTP 200 with no body, or get_live_streams returning []) is almost always the
+        # provider having a bad moment. Deleting every stream would cost the channels their feeds and extra
+        # numbers until the next good scan, so keep what the last scan found.
+        had = db.one("SELECT COUNT(*) AS n FROM streams WHERE source_id=?", (src["id"],))["n"]
+        if had:
+            log.warning("Source %s came back empty; keeping the %d channels from the last scan", src["name"], had)
+            db.run("UPDATE sources SET status=? WHERE id=?",
+                   (f"error: the playlist came back empty; kept the {had} channels from the last scan", src["id"]))
+            return 0
 
     rx = exclude_regex(src)
     hidden = hidden_groups(src)
