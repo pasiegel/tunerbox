@@ -148,6 +148,10 @@ SHOW_GENRE = re.compile(r"talk|news|magazine|documentar|non-event|interview|anal
 REPLAY_GENRE = re.compile(r"classic", re.I)
 _YEAR = re.compile(r"\b(19[5-9]\d|20[0-4]\d)\b")
 LIVE_TITLE = re.compile(r"^\W*live\b", re.I)
+# Wrestling and fight shows: the guide rarely flags them Live (Gracenote marks AEW Dynamite only "New"),
+# but a first run of one usually is live, so a new airing counts as live. A taped one (Collision, some
+# WWE) shows LIVE too, which is the lesser evil next to a live Dynamite showing plain ON.
+NEW_IS_LIVE = {"Wrestling", "MMA", "Boxing"}
 
 
 def program_kind(p, genres="", now=None):
@@ -162,6 +166,8 @@ def program_kind(p, genres="", now=None):
     if REPLAY_TITLE.search(title) or REPLAY_GENRE.search(cats) or (year and int(year.group(1)) < this_year - 1):
         return "replay"
     if p.get("is_live") or LIVE_TITLE.search(title):
+        return "live"
+    if p.get("is_new") and sport_type(p) in NEW_IS_LIVE:
         return "live"
     return "on"
 
@@ -616,7 +622,7 @@ def _games(now, later=True, steps=None):
         if p.get("fight") and not p["matchup"]:         # a wrestling or fight card: its first match
             p["matchup"] = p["fight"]["main"]
     # LIVE first; favorite teams first within LIVE and ON, then playable rows and earliest start.
-    on_now.sort(key=lambda p: (not p["is_live"], not _fav(p), not (p["ch"] or p.get("feed")), p["start"],
+    on_now.sort(key=lambda p: (not (p["is_live"] or p["kind"] == "live"), not _fav(p), not (p["ch"] or p.get("feed")), p["start"],
                                not p["sport"], p["sport"], _natural(p["title"]), _ch_num(p)))
     lap("headings and order")
     return on_now, upcoming

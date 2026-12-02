@@ -453,6 +453,19 @@ def test_program_kind(title, category, genres, is_live, want):
     assert sports.program_kind({"title": title, "category": category, "is_live": is_live}, genres) == want
 
 
+@pytest.mark.parametrize("title, category, is_new, want", [
+    ("All Elite Wrestling: Dynamite", "", 1, "live"),          # Gracenote: "New", never "Live"
+    ("All Elite Wrestling: Dynamite", "", 0, "on"),            # a repeat
+    ("UFC Fight Night", "Sports", 1, "live"),
+    ("Top Rank Boxing", "Sports", 1, "live"),
+    ("NBA Basketball", "Sports", 1, "on"),                     # only wrestling and fights: a new game can be taped
+    ("WWE Raw Recap", "Sports", 1, "show"),                    # a show about it stays a show
+    ("TNA No Surrender 2012", "Special", 1, "replay"),
+])
+def test_program_kind_new_fight_show_is_live(title, category, is_new, want):
+    assert sports.program_kind({"title": title, "category": category, "is_live": 0, "is_new": is_new}) == want
+
+
 
 def _live(league, home, away, period, clock):
     return {"league": league, "state": "in", "home": {"score": str(home)}, "away": {"score": str(away)},
