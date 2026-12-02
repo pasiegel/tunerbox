@@ -486,3 +486,40 @@ def test_for_program_leaves_out_failed_and_fileless_recordings():
     db.run("INSERT INTO recordings(number, title, start, stop, status) VALUES (8, 'Show', ?, ?, 'cancelled')",
            (now + 1, now + 1800))
     assert dvr.for_program(8, now, now + 1800, "Show")["recording"] is None
+
+
+def _flaky_feed(monkeypatch, tmp_path, good_run, drops):
+    """A recording on one feed that drops `drops` times, then is cancelled. Returns how many captures ran."""
+    from tunerbox import tuner
+    _limited(1)
+    rid = _sched(10, "Game", -1.5, hours=3)
+    rec = db.one("SELECT * FROM recordings WHERE id=?", (rid,))
+    db.run("UPDATE recordings SET status='recording' WHERE id=?", (rid,))
+    captures = []
+
+    class Sub:
+        tuner = type("T", (), {"error": lambda self: "dropped"})()
+
+        def close(self, wait=True):
+            pass
+
+    def capture(*a_):
+        captures.append(1)
+        if len(captures) > drops:
+            dvr._active.pop(rid, None)          # cancelled
+    monkeypatch.setattr(tuner, "join", lambda *a_, **k: Sub())
+    monkeypatch.setattr(dvr, "_capture", capture)
+    monkeypatch.setattr(dvr, "_finish_file", lambda *a_, **k: None)
+    monkeypatch.setattr(dvr.time, "sleep", lambda s: None)
+    monkeypatch.setattr(dvr, "GOOD_RUN", good_run)
+    dvr._record(rec, guide.stream_rows(["k10"]), tmp_path / "Game")
+    return len(captures)
+
+
+def test_a_feed_that_keeps_failing_at_once_still_runs_out_of_retries(monkeypatch, tmp_path):
+    assert _flaky_feed(monkeypatch, tmp_path, good_run=10 ** 9, drops=10) == 3       # one feed: 3 tries
+
+
+def test_a_long_recording_survives_dropouts_spread_through_it(monkeypatch, tmp_path):
+    # every capture ran a while before dropping: each dropout gets a full set of retries again
+    assert _flaky_feed(monkeypatch, tmp_path, good_run=0, drops=10) == 11

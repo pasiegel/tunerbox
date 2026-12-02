@@ -5,6 +5,7 @@ All the parts share one scope, as if they were still one file: they are wrapped 
 straight away (not inside a function) can only use what earlier parts define. No build step: the server
 joins them on request and keeps the result until a part changes.
 """
+import hashlib
 import threading
 
 from . import config
@@ -14,7 +15,7 @@ HEADER = '/* TunerBox set-top box UI (joined from web/tv/*.js by tunerbox/bundle
 FOOTER = "})();\n"
 
 _lock = threading.Lock()
-_cache = {"key": None, "text": ""}
+_cache = {"key": None, "text": "", "etag": ""}
 
 
 def parts():
@@ -32,8 +33,15 @@ def tv_js():
     with _lock:
         if _cache["key"] != key:
             body = "".join(_ending(p.read_text(encoding="utf-8")) for p in files)
-            _cache.update(key=key, text=HEADER + body + FOOTER)
+            text = HEADER + body + FOOTER
+            _cache.update(key=key, text=text, etag='"' + hashlib.sha1(text.encode()).hexdigest()[:16] + '"')
         return _cache["text"]
+
+
+def etag():
+    """The joined script's ETag (quoted), so a TV that already has it gets a 304 instead of 380 KB."""
+    tv_js()
+    return _cache["etag"]
 
 
 def _ending(text):

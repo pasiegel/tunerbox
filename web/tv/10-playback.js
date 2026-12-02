@@ -393,8 +393,13 @@ async function showBanner(full = false) {
 }
 function hideBanner() { $("banner").classList.add("hidden"); }
 
+let clockShown = "";
 function tickClock() {
   const d = new Date();
+  // the text only changes once a minute: don't format it and rewrite ten elements every second on a TV
+  const minute = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()} ${d.getHours()}:${d.getMinutes()}`;
+  if (minute === clockShown) return;
+  clockShown = minute;
   const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const day = d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
   $("b-clock").textContent = t; $("g-clock").textContent = t; $("b-date").textContent = day; $("g-date").textContent = day;

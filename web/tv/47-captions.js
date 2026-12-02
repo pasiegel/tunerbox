@@ -225,6 +225,7 @@ function ccSource() {
 }
 function ccTick() {
   const el = $("vcc");
+  if (!CC.on && !el.dataset.h && !el.style.bottom) return;      // off and already cleared: nothing to do
   let html = "";
   const st = CC.on && !S.mv.tiles.length && !document.hidden ? ccSource() : null;
   if (st) {

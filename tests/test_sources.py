@@ -179,3 +179,20 @@ def test_hdhomerun_with_no_id_and_two_tuners_that_fit_is_left_alone(monkeypatch)
         {"ip": "192.168.1.130", "id": "A"}, {"ip": "192.168.1.140", "id": "B"}])
     assert not sources.hdhr_moved(sid, now=1000)
     assert db.one("SELECT url FROM sources WHERE id=?", (sid,))["url"] == "http://192.168.1.131"
+
+
+def test_an_empty_playlist_keeps_the_channels_from_the_last_scan(monkeypatch):
+    sid = sources.add_source("p", "m3u", "http://x/list.m3u")
+    before = _refresh(monkeypatch, sid, [_e("PPV 03", "http://s/3.ts"), _e("PPV 04", "http://s/4.ts")])
+    assert len(before) == 2
+    assert _refresh(monkeypatch, sid, []) == before              # a bad moment at the provider
+    assert db.one("SELECT status FROM sources WHERE id=?", (sid,))["status"].startswith("error: the playlist came back empty")
+    db.run("UPDATE streams SET seen_at=seen_at-60")              # the next scan is a minute later
+    after = _refresh(monkeypatch, sid, [_e("PPV 03", "http://s/3.ts")])
+    assert list(after) == ["http://s/3.ts"]                      # a real answer still drops what's gone
+
+
+def test_a_new_empty_playlist_is_just_empty(monkeypatch):
+    sid = sources.add_source("p", "m3u", "http://x/list.m3u")
+    assert _refresh(monkeypatch, sid, []) == {}
+    assert db.one("SELECT status FROM sources WHERE id=?", (sid,))["status"] == "ok: 0 channels"

@@ -120,19 +120,25 @@ def _hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+# Every change to the paired-device list reads it, changes it and writes it back under this lock, so two
+# at once (a phone's last_seen being stamped while another is removed) can't undo each other.
+_dlock = threading.Lock()
+
+
 def device(request):
     """The paired phone making this request, or None."""
     tok = request.cookies.get(COOKIE)
     if not tok:
         return None
     h = _hash(tok)
-    devices = config.get("devices") or []
-    for d in devices:
-        if hmac.compare_digest(d.get("hash", ""), h):
-            if time.time() - d.get("last_seen", 0) > 3600:
-                d["last_seen"] = time.time()
-                config.update({"devices": devices})
-            return d
+    with _dlock:
+        devices = [dict(d) for d in config.get("devices") or []]
+        for d in devices:
+            if hmac.compare_digest(d.get("hash", ""), h):
+                if time.time() - d.get("last_seen", 0) > 3600:
+                    d["last_seen"] = time.time()
+                    config.update({"devices": devices})
+                return d
     return None
 
 
@@ -179,10 +185,11 @@ def complete_pairing(code, name, key=""):
             raise ValueError("Wrong code")
         _pair.update(code=None, key=None, expires=0.0)
     token = secrets.token_urlsafe(32)
-    devices = list(config.get("devices") or [])
-    devices.append({"id": uuid.uuid4().hex[:12], "name": (name or "Phone").strip()[:40] or "Phone",
-                    "hash": _hash(token), "created": time.time(), "last_seen": time.time()})
-    config.update({"devices": devices})
+    with _dlock:
+        devices = list(config.get("devices") or [])
+        devices.append({"id": uuid.uuid4().hex[:12], "name": (name or "Phone").strip()[:40] or "Phone",
+                        "hash": _hash(token), "created": time.time(), "last_seen": time.time()})
+        config.update({"devices": devices})
     return token
 
 
@@ -191,15 +198,15 @@ def devices():
 
 
 def rename_device(did, name):
-    ds = config.get("devices") or []
-    for d in ds:
-        if d["id"] == did:
-            d["name"] = (name or "Phone").strip()[:40] or "Phone"
-    config.update({"devices": ds})
+    name = (name or "Phone").strip()[:40] or "Phone"
+    with _dlock:
+        config.update({"devices": [{**d, "name": name} if d["id"] == did else d
+                                   for d in config.get("devices") or []]})
 
 
 def remove_device(did):
-    config.update({"devices": [d for d in config.get("devices") or [] if d["id"] != did]})
+    with _dlock:
+        config.update({"devices": [d for d in config.get("devices") or [] if d["id"] != did]})
 
 
 def qr_svg(text):

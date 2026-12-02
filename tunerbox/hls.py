@@ -147,10 +147,14 @@ def _stop(sid):
     with _lock:
         s = _sessions.pop(sid, None)
     if s:
-        if s.get("sub"):
-            s["sub"].close()
-        kill(s["proc"])
-        shutil.rmtree(s["dir"], ignore_errors=True)
+        try:
+            if s.get("sub"):
+                s["sub"].close()            # gives the tuner's connection back
+        finally:                            # and ffmpeg goes even if that fails
+            try:
+                kill(s["proc"])
+            finally:
+                shutil.rmtree(s["dir"], ignore_errors=True)
 
 
 def stop_client(client):
@@ -172,9 +176,12 @@ def _reap():
             log.exception("timeshift trim")
         now = time.monotonic()
         for sid, s in list(_sessions.items()):
-            if now - s["last"] > IDLE or s["proc"].poll() is not None and now - s["last"] > 5:
-                log.info("HLS session %s ended", sid)
-                _stop(sid)
+            try:
+                if now - s["last"] > IDLE or s["proc"].poll() is not None and now - s["last"] > 5:
+                    log.info("HLS session %s ended", sid)
+                    _stop(sid)
+            except Exception:  # noqa: BLE001 - one bad session mustn't stop the cleanup of the others
+                log.exception("HLS session %s cleanup", sid)
 
 
 def start(raw_url, client=None, mode=None, buffer=None, pre=(), label="", source_id=None, audio=None, timeshift=0):
