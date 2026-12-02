@@ -37,12 +37,12 @@ def lineup():
     """A playlist with two lineup channels and a PPV event-feed group."""
     sid = db.run("INSERT INTO sources(name, type, url) VALUES ('p', 'm3u', 'http://x')")
 
-    def channel(n, title, start, stop, category=""):
+    def channel(n, title, start, stop, category="", is_new=1):      # Gracenote flags a first run "New"
         db.run("INSERT INTO streams(key, source_id, name, url) VALUES (?, ?, ?, 'http://s')", (f"k{n}", sid, f"C{n}"))
         db.run("INSERT INTO lineup(number, name) VALUES (?, ?)", (n, f"C{n}"))
         db.run("INSERT INTO mappings(number, stream_key, mode) VALUES (?, ?, 'manual')", (n, f"k{n}"))
-        db.run("INSERT INTO programs(channel, start, stop, title, category) VALUES (?, ?, ?, ?, ?)",
-               (f"gn:{n}", start, stop, title, category))
+        db.run("INSERT INTO programs(channel, start, stop, title, category, is_new) VALUES (?, ?, ?, ?, ?, ?)",
+               (f"gn:{n}", start, stop, title, category, is_new))
 
     def feed(key, name):
         db.run("INSERT INTO streams(key, source_id, name, url, grp) VALUES (?, ?, ?, 'http://f', 'US| PPV EVENT')",
@@ -300,3 +300,12 @@ def test_a_247_channels_filler_isnt_the_show(lineup):
     assert not any("fight" in p for p in _overview()["on_now"])
     db.run("UPDATE programs SET is_live=1 WHERE channel='gn:3'")         # live: it is the show
     assert [p["title"] for p in _overview()["on_now"] if p.get("fight")] == ["Bare Knuckle Fighting Championship"]
+
+
+def test_a_gracenote_rerun_of_the_show_is_a_replay_without_its_card(lineup):
+    channel, _ = lineup
+    now = int(time.time())
+    channel(2, "WWE Monday Night Raw", now - 600, now + 7200, "Series", is_new=0)    # neither New nor Live
+    _keep("wwe", _show(1, "RAW #1749", now, timed=False))
+    p = next(p for p in _overview()["on_now"] if p["title"] == "WWE Monday Night Raw")
+    assert p["kind"] == "replay" and "fight" not in p

@@ -514,6 +514,7 @@ html:not(.phone) #tv:has(#remote.live:not(.hidden)) #banner { display: none; }  
 .sp-tag.fav { background: var(--hl); color: var(--hl-text); }
 .sp-tag.close { background: #ff9f1c; color: #1a0f00; }
 .sp-tag.soon { background: #2ed47a; color: #062013; }
+.sp-tag.new { background: #2b9348; }                /* the guide's NEW flag */
 .sp-prog { height: .35em; border-radius: 1em; background: var(--c-fg-14); overflow: hidden; }
 .sp-prog i { display: block; height: 100%; background: #2ed47a; border-radius: 1em; }
 /* the big one: the first game, or a sport's next event */
@@ -572,6 +573,7 @@ html:not(.phone) #tv:has(#remote.live:not(.hidden)) #banner { display: none; }  
 .sp-row .num { min-width: 3.2em; color: var(--hl); }
 .sp-row .badge { flex: none; min-width: 4.6em; text-align: center; white-space: nowrap; font-size: .7em; padding: .15em .5em; border-radius: 3px; background: var(--c-fg-22); }
 .sp-row .badge.live { background: var(--red); color: var(--c-fg); }
+.sp-row .sp-tag, #spb-list .sp-tag { flex: none; }
 .sp-row .badge.off { background: var(--c-fg-14); color: var(--dim); }
 .sp-row .badge.show { background: var(--c-s11); color: var(--c-t1); }
 .sp-row .badge.ppv { background: #8a5a00; color: var(--c-fg); }
