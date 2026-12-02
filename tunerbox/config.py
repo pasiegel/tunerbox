@@ -138,8 +138,8 @@ DEFAULTS = {
     # it can go back (hls.py keeps that much under the data folder, about 40 MB a minute at 5 Mbps). 0 = off,
     # the default, so a server keeps playing live TV as it always has until Setup turns it on.
     "timeshift_minutes": 0,
-    # Faster channel starts: ffmpeg looks at about 1 second of a live channel to learn its video and audio
-    # before passing it on, instead of its usual 5. Off by default: on a few channels it can miss an audio
+    # Faster channel starts: ffmpeg gives up waiting for a live channel's missing track after 2 seconds
+    # instead of its usual 5 (streaming.fast_probe). Off by default: on a few channels it can miss an audio
     # track that shows up late. The log times each start ("Tuner up", "HLS ready") to compare.
     "fast_start": False,
     # Turn a TV screen off after this many hours without a button press (0 = never), and show a

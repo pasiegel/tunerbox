@@ -137,6 +137,32 @@ def test_guide_json_teams(client, monkeypatch):
     assert r["matchups"] == {"5": {"100": "Texas at Texas A&M"}, "6": {"100": "Texas at Texas A&M"}}
 
 
+def test_api_guide_programs_by_number(client, monkeypatch):
+    # GuideView.brs (the focused show) and LoadTask.brs (TunerBox 1.9.0 and older, which have no /guide.json)
+    # read {"<number>": [{start, stop, title, subtitle, descr, category, episode, rating, ...}]}. The JSON is
+    # made in the endpoint (off the event loop), and must be the same bytes FastAPI's own encoding sent.
+    import json
+    from fastapi.encoders import jsonable_encoder
+    from fastapi.responses import JSONResponse
+    from tunerbox import epg
+    monkeypatch.setattr(guide, "channels", lambda *a: [{"number": 5, "name": "Five", "epg": "x:a"}, {"number": 6, "name": "Six", "epg": ""}])
+    p = {"channel": "x:a", "start": 100, "stop": 200, "title": "Café – Noticias", "subtitle": None, "descr": "d \u2022 \"q\"",
+         "category": "News", "episode": "", "rating": "TV-G", "is_new": 1, "image": "", "score": 1.5}
+    monkeypatch.setattr(epg, "programs", lambda keys, a, b: {"x:a": [p]})
+    monkeypatch.setattr(sports, "guide_matchups", lambda chans, progs: {("x:a", 100): "Texas at Texas A&M"})
+    r = client.get("/api/guide?start=0&stop=300", headers={"Accept-Encoding": "identity"})
+    assert r.headers["content-type"] == "application/json"
+    got = r.json()
+    assert list(got) == ["5", "6"] and got["6"] == []
+    row = got["5"][0]
+    assert {k: row[k] for k in ("start", "stop", "title", "subtitle", "descr", "category", "episode", "rating")} == \
+        {"start": 100, "stop": 200, "title": "Café – Noticias", "subtitle": None, "descr": 'd \u2022 "q"',
+         "category": "News", "episode": "", "rating": "TV-G"}
+    assert {"matchup", "rec", "remind", "series", "genre"} <= set(row) and "channel" not in row
+    assert row["matchup"] == "Texas at Texas A&M"
+    assert r.content == JSONResponse(jsonable_encoder(json.loads(r.content))).body
+
+
 def test_channels_json_rows(client, monkeypatch):
     # LoadTask.brs loadBoot / rowsToChannels: {"channels": [[number, name, logo, group, url, tvg-id, tvg-name,
     # backups]]} (backups: feeds after the main one, for failover and Switch feed),

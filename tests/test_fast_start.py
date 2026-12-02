@@ -8,10 +8,10 @@ def _on(monkeypatch, on):
     monkeypatch.setattr(config, "get", lambda k, d=None: on if k == "fast_start" else real(k, d))
 
 
-def _probe(cmd, before="-i"):
-    """The -probesize given before the first `before`, or None."""
+def _arg(cmd, name, before="-i"):
+    """The value of `name` given before the first `before`, or None."""
     head = cmd[:cmd.index(before)]
-    return head[head.index("-probesize") + 1] if "-probesize" in head else None
+    return head[head.index(name) + 1] if name in head else None
 
 
 def test_off_by_default():
@@ -20,24 +20,27 @@ def test_off_by_default():
 
 def test_off_leaves_ffmpeg_as_it_was(monkeypatch):
     _on(monkeypatch, False)
-    assert "-probesize" not in streaming.live_cmd("http://host/live/1.ts")
-    assert "-probesize" not in tuner.derive_cmd("h264", "aac")
-    assert "-probesize" not in hls._cmd(None)
+    for cmd in (streaming.live_cmd("http://host/live/1.ts"), tuner.derive_cmd("h264", "aac"), hls._cmd(None)):
+        assert "-probesize" not in cmd and "-analyzeduration" not in cmd
 
 
-def test_on_shortens_the_look_at_live_channels(monkeypatch):
+def test_on_shortens_the_wait_for_a_missing_track(monkeypatch):
     _on(monkeypatch, True)
-    cmd = streaming.live_cmd("http://host/live/1.ts")
-    assert _probe(cmd) == "1000000"
-    assert cmd[cmd.index("-analyzeduration") + 1] == "1000000"
-    assert _probe(tuner.derive_cmd("h264", "aac")) == "500000"       # the tuner's own stream on a pipe
-    assert _probe(hls._cmd(None)) == "500000"
+    for cmd in (streaming.live_cmd("http://host/live/1.ts"), tuner.derive_cmd("h264", "aac"), hls._cmd(None)):
+        assert _arg(cmd, "-analyzeduration") == "2000000"
+
+
+def test_on_never_limits_by_bytes(monkeypatch):
+    """A byte limit ends the look before a busy HD channel's first keyframe or audio: black screen, no sound."""
+    _on(monkeypatch, True)
+    for cmd in (streaming.live_cmd("http://host/live/1.ts"), tuner.derive_cmd("h264", "aac"), hls._cmd(None)):
+        assert "-probesize" not in cmd
 
 
 def test_on_leaves_on_demand_and_one_off_reads_alone(monkeypatch):
     _on(monkeypatch, True)
-    assert "-probesize" not in streaming.input_args("http://host/movie/1.mkv", reconnect=False)
-    assert "-probesize" not in hls._cmd("http://host/movie/1.mkv", pre=["-ss", "60"])
+    assert "-analyzeduration" not in streaming.input_args("http://host/movie/1.mkv", reconnect=False)
+    assert "-analyzeduration" not in hls._cmd("http://host/movie/1.mkv", pre=["-ss", "60"])
 
 
 def test_setting_can_be_saved():

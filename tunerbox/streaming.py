@@ -145,13 +145,18 @@ def buffer_seconds(value=None):
 
 
 def fast_probe(pipe=False):
-    """ffmpeg input options for Setup's fast_start: look at less of a live channel before passing it on
-    (ffmpeg's default is 5 s / 5 MB). `pipe`: TunerBox's own MPEG-TS from a tuner, which starts at a keyframe
-    with its PAT/PMT, so even less will do. [] with fast_start off."""
+    """ffmpeg input options for Setup's fast_start: stop looking at a live channel after 2 s instead of
+    ffmpeg's 5 when a track still hasn't shown itself (one that never plays, like an idle second language).
+    A channel whose tracks all show up sooner starts as soon as they do, with or without this.
+
+    Limited by time only, never by bytes: a byte limit (it was 1 MB, 500 KB from a tuner) is a quarter of a
+    second of a busy HD channel, often before its first keyframe or its first audio, so ffmpeg passed the
+    video on without its picture size (a black screen) or dropped the audio. `pipe` (TunerBox's own MPEG-TS
+    from a tuner) is kept for callers; it gets the same 2 s, since a keyframe start doesn't bring audio
+    sooner. [] with fast_start off."""
     if not config.get("fast_start", False):
         return []
-    n = "500000" if pipe else "1000000"
-    return ["-probesize", n, "-analyzeduration", n]
+    return ["-analyzeduration", "2000000"]
 
 
 def input_args(raw_url, buffer=0, reconnect=True, fast=False):

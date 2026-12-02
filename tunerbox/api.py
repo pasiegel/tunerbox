@@ -139,7 +139,16 @@ def api_guide(start: int, stop: int, numbers: str = ""):
             p.pop("channel", None)
             lst.append(p)
         out[c["number"]] = lst
-    return out
+    return _json(out)
+
+
+def _json(obj):
+    """obj as JSON, the same bytes FastAPI's own JSONResponse would send, but turned into JSON here: this runs
+    on the worker thread a plain `def` endpoint runs on, while a returned dict is encoded on the event loop by
+    jsonable_encoder (about half a second for a 12-hour guide, holding up every stream meanwhile). Only for
+    plain JSON values (dicts, lists, str, int, float, bool, None)."""
+    return Response(json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode(),
+                    media_type="application/json")
 
 
 @app.get("/api/art/{number}/{start}")
