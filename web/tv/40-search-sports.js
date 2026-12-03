@@ -184,6 +184,9 @@ const SP_GROUP = { MMA: "Fights", Boxing: "Fights" };          // sports the rai
 const spGroupOf = (p) => SP_GROUP[p.sport] || p.sport || "Other";
 const spHidden = (p) => !SP.showRep && (p.kind === "replay" || p.kind === "show");
 const spLive = (p) => p.is_live || p.kind === "game" || p.kind === "live";
+// the tag on something that hasn't started: NEW for a first run (a game, a "Live: ..." title, AEW's New),
+// never LIVE, which is kept for what's on now. A re-air gets none.
+const spUpTag = (p) => (spLive(p) || (p.is_new && p.kind !== "replay" && p.kind !== "show") ? '<span class="sp-tag new">NEW</span>' : "");
 const spFav = (p) => !!(p.event && p.event.fav && p.event.fav.length);
 const spClose = (p) => !!(p.event && (p.event.close || p.event.ot));
 const spCloseTag = (e) => (e && e.ot ? '<span class="sp-tag close">OVERTIME</span>' : e && e.close ? '<span class="sp-tag close">CLOSE GAME</span>' : "");
@@ -331,7 +334,7 @@ function spLogo(t, big) {
 function spHero(p, i) {
   const e = p.event, teams = e && spTeams(e), live = p.start <= now();
   const fav = e && e.fav && e.fav.length ? '<span class="sp-tag fav">★ YOUR TEAM</span>' : "";
-  const tags = `${fav}${live && spLive(p) ? '<span class="sp-tag live">LIVE</span>' : live ? "" : '<span class="sp-tag soon">NEXT UP</span>'}${spCloseTag(e)}`;
+  const tags = `${fav}${live && spLive(p) ? '<span class="sp-tag live">LIVE</span>' : live ? "" : `<span class="sp-tag soon">NEXT UP</span>${spUpTag(p)}`}${spCloseTag(e)}`;
   const flash = e && SP.flash.has(e.id) ? " flash" : "";
   const [head, sub] = spHeading(p);
   const where = esc(spWhere(p));
@@ -370,6 +373,8 @@ function spRow(p, i, timeOnly = false) {
   const fav = e && e.fav && e.fav.length ? '<span class="sp-fav">★</span>' : "";
   const score = e && [e.score, e.detail].filter(Boolean).join(" · ");
   return `<div class="sp-row f${e && SP.flash.has(e.id) ? " flash" : ""}${p.ch || gameFeeds(p).length ? "" : " nochan"}" data-i="${i}">${spBadge(p, timeOnly)}`
+    // one that hasn't started yet: its time, then NEW
+    + (p.start > now() ? spUpTag(p) : "")
     + `<span class="sp-main"><span class="sp-t">${fav}${sportIcon(p)}${esc(t)}</span>${s ? `<small class="sp-s">${esc(s)}</small>` : ""}</span>`
     + (score ? `<small class="score">${esc(score)}</small>` : "") + `<span class="r">${esc(spWhere(p))}</span>`
     + (p.start <= now() && p.stop > now() ? `<span class="sp-rprog"><i style="width:${spPct(p).toFixed(0)}%"></i></span>` : "") + "</div>";

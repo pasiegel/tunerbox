@@ -40,7 +40,8 @@ def _data(now, kinds=True):
         row("Cubs Classics", 7, now - 600, now + 3000, "Baseball", "replay"),
         row("Live: OVW TV", 2, now - 600, now + 3000, "Wrestling", "live", 1),
     ]
-    upcoming = [row("WWE NXT", 2, now + 7200, now + 14400, "Wrestling", "live", 1)]
+    upcoming = [row("WWE NXT", 2, now + 7200, now + 14400, "Wrestling", "live", 1),
+                {**row("AEW Dynamite", 6, now + 7200, now + 14400, "Wrestling", "live"), "is_new": 1}]   # only "New"
     return {"on_now": on_now, "upcoming": upcoming, "channels": [], "groups": []}
 
 
@@ -260,6 +261,11 @@ def test_a_sport_shows_what_is_on_big_then_the_rest_by_day(browser):
     heads = pg.evaluate("[...document.querySelectorAll('#sp-main .sp-h')].map((e) => e.textContent)")
     assert heads and heads[0] in ("Later today", "Tomorrow")            # tonight's NXT, under its day
     assert "WWE NXT" in pg.inner_text("#sp-main .sp-row")
+    # not started yet: its time, then NEW, whether the guide says live or only new; LIVE is for what's on now
+    for title in ("WWE NXT", "AEW Dynamite"):
+        r = pg.locator("#sp-main .sp-row", has_text=title)
+        assert r.locator(".badge").inner_text() != "LIVE" and r.locator(".sp-tag").inner_text() == "NEW"
+        assert r.locator(".sp-tag.live").count() == 0
     pg.close()
 
 
@@ -326,4 +332,16 @@ def test_close_game_popup_can_be_turned_off(browser, on):
     pg.evaluate("async () => { const m = window.__sp; m.S.settings = { ...m.S.settings, sports_close_alerts: %s }; await m.loadGameAlerts(); }" % ("true" if on else "false"))
     keys = pg.evaluate("window.__sp.RM.games.map((r) => r.key || 'start')")
     assert keys == (["start", "close:nba:1"] if on else ["start"])       # the game-start pop-up stays either way
+    pg.close()
+
+
+def test_basic_layout_puts_live_first_and_marks_coming_up_new(browser):
+    pg = _open(browser, Server(_data(int(time.time())), "basic"))
+    pg.wait_for_function("document.querySelectorAll('#spb-list li .badge').length > 4")
+    badges = pg.evaluate("[...document.querySelectorAll('#spb-list li .badge')].map((e) => e.textContent)")
+    assert badges == ["LIVE", "LIVE", "LIVE", "ON", "ON"]               # Live: OVW TV moves up past League Pass
+    pg.evaluate("() => window.__sp.sportsKey('ArrowRight')")            # Coming Up
+    pg.wait_for_function("document.querySelector('#spb-list li .sp-tag')")
+    tags = pg.evaluate("[...document.querySelectorAll('#spb-list li')].map((li) => li.querySelector('.sp-tag')?.textContent)")
+    assert tags == ["NEW", "NEW"]                                       # will be live, or only New: NEW either way
     pg.close()

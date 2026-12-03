@@ -169,6 +169,10 @@ def program_kind(p, genres="", now=None):
         return "live"
     if p.get("is_new") and sport_type(p) in NEW_IS_LIVE:
         return "live"
+    # Gracenote flags every first run "New" and live sport "Live": a listing with neither is a re-air.
+    # Only Gracenote: many XMLTV guides never mark anything new, and would turn every game into a replay.
+    if str(p.get("channel") or "").startswith("gn:") and not p.get("is_new"):
+        return "replay"
     return "on"
 
 

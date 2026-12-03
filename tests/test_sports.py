@@ -633,3 +633,17 @@ def test_fight_feeds_are_worked_out_once_a_minute(monkeypatch):
     sports._fight_feeds(now)
     sports._fight_feeds(now)            # the first pass used to change its own key (fightdb's list read): read twice
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("channel, title, is_new, is_live, want", [
+    ("gn:69", "2026 FIFA U-17 World Cup", 0, 0, "replay"),      # Gracenote, neither New nor Live: a re-air
+    ("gn:69", "NFL Football", 1, 0, "on"),                      # a first run, not said to be live
+    ("gn:69", "NFL Football", 0, 1, "live"),
+    ("gn:69", "Live: NFL Football", 0, 0, "live"),              # "Live..." in the title still wins
+    ("gn:69", "NBA Postgame", 0, 0, "show"),                    # a show stays a show
+    ("x:FS2.us", "2026 FIFA U-17 World Cup", 0, 0, "on"),       # XMLTV guides often never say New
+    ("", "NFL Football", 0, 0, "on"),
+])
+def test_program_kind_gracenote_rerun_is_replay(channel, title, is_new, is_live, want):
+    p = {"channel": channel, "title": title, "category": "Sports", "is_new": is_new, "is_live": is_live}
+    assert sports.program_kind(p) == want

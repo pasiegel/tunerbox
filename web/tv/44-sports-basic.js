@@ -65,13 +65,15 @@ function spbItems() {
   const none = (label) => [{ label }];
   if (!d[key]) return none(SPB.errors[key] || "Loading…");
   if (id === "now") {
-    return d.on_now.length ? d.on_now.map((p) =>
-      spbGame(p, p.is_live ? '<span class="badge live">LIVE</span>' : `<span class="badge${p.ch || p.feed ? "" : " off"}">${p.ch || p.feed ? "ON" : "SOON"}</span>`, true))
+    // LIVE first (spLive: what the guide or the scoreboard says is live), otherwise in the server's order
+    const rows = [...d.on_now.filter(spLive), ...d.on_now.filter((p) => !spLive(p))];
+    return rows.length ? rows.map((p) =>
+      spbGame(p, spLive(p) ? '<span class="badge live">LIVE</span>' : `<span class="badge${p.ch || p.feed ? "" : " off"}">${p.ch || p.feed ? "ON" : "SOON"}</span>`, true))
       : none("No sports on right now.");
   }
   if (id === "up") {
     return d.upcoming.length ? d.upcoming.map((p) =>
-      spbGame(p, `<span class="badge${p.ch || p.feed ? "" : " off"}">${esc(fmtWhen(p.start))}</span>`))
+      spbGame(p, `<span class="badge${p.ch || p.feed ? "" : " off"}">${esc(fmtWhen(p.start))}</span>${spUpTag(p)}`))
       : none("No upcoming sports.");
   }
   if (id === "ch") {
