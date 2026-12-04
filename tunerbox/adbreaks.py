@@ -358,10 +358,16 @@ def check_space(src, cuts, duration):
 
 
 def new_name(path):
-    """Where the copy without commercials goes: next to the recording, " (no commercials)" added."""
+    """Where the copy without commercials goes: next to the recording, " (no commercials)" added. Never the
+    recording itself or a file that's there already: done again on a copy (a break was missed), the copy would
+    be written over the file it's made from and then deleted as the original. That one is "(no commercials 2)"."""
     p = Path(path)
     stem = p.name[:-len(p.suffix)] if p.suffix.lower() in (".mp4", ".ts") else p.name
-    return p.with_name(stem.replace(" (no commercials)", "") + " (no commercials).mp4")
+    stem = re.sub(r" \(no commercials(?: \d+)?\)$", "", stem)
+    out, n = p.with_name(stem + " (no commercials).mp4"), 2
+    while out == p or out.exists():
+        out, n = p.with_name(f"{stem} (no commercials {n}).mp4"), n + 1
+    return out
 
 
 # ------------------------------------------------------------------ jobs (one recording at a time)

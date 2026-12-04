@@ -3,6 +3,7 @@ Download button. The real-ffmpeg tests make a short recording: the show with a l
 without one, and a black, silent second either side of the ad."""
 import json
 import shutil
+from pathlib import Path
 import subprocess
 import time
 from urllib.parse import unquote
@@ -51,8 +52,16 @@ def test_cuts_are_tidied_and_the_rest_kept():
 def test_the_new_copy_goes_next_to_the_recording():
     p = adbreaks.new_name("/rec/Mr. Robot/Mr. Robot - S01E02 (2026-11-09 2000).mp4")
     assert p.name == "Mr. Robot - S01E02 (2026-11-09 2000) (no commercials).mp4"
-    assert adbreaks.new_name(p).name == p.name                          # done again: not "(no commercials)" twice
+    # done again on that copy: a name of its own, never the file it's made from (nor "(no commercials)" twice)
+    assert adbreaks.new_name(p).name == "Mr. Robot - S01E02 (2026-11-09 2000) (no commercials 2).mp4"
+    two = p.with_name("Mr. Robot - S01E02 (2026-11-09 2000) (no commercials 2).mp4")
+    assert adbreaks.new_name(two).name == p.name                          # (no file there: the plain name)
     assert adbreaks.new_name("/rec/Old.ts").name == "Old (no commercials).mp4"
+
+
+def test_the_new_copy_never_writes_over_a_file(tmp_path):
+    (tmp_path / "Show (no commercials).mp4").write_bytes(b"kept")       # e.g. an earlier copy, kept by hand
+    assert adbreaks.new_name(tmp_path / "Show.mp4").name == "Show (no commercials 2).mp4"
 
 
 def test_the_cut_command_joins_the_kept_parts(monkeypatch):
@@ -218,7 +227,26 @@ def test_the_original_can_be_kept(recording, tmp_path):
     rid = _rec(tmp_path, name=src.name, data=None)
     adbreaks._do_remove(rid, db.one("SELECT * FROM recordings WHERE id=?", (rid,)), [[AD_START, AD_END]], True,
                         lambda f, step=None: None)
-    assert src.exists() and adbreaks.new_name(src).exists()
+    kept = Path(db.one("SELECT file FROM recordings WHERE id=?", (rid,))["file"])
+    assert src.exists() and kept.exists() and kept.name == "Test Show (2026-12-04 1000) (no commercials).mp4"
+
+
+@needs_ffmpeg
+def test_a_second_removal_keeps_the_recording(recording, tmp_path):
+    """Commercials… again on a copy that had them removed (a break was missed): the newer copy gets a name of
+    its own, so it isn't written over the file it's made from and then deleted as "the original"."""
+    src = tmp_path / recording.name
+    shutil.copy(recording, src)
+    rid = _rec(tmp_path, name=src.name, data=None)
+    noop = lambda f, step=None: None      # noqa: E731
+    adbreaks._do_remove(rid, db.one("SELECT * FROM recordings WHERE id=?", (rid,)), [[AD_START, AD_END]], False, noop)
+    first = Path(db.one("SELECT file FROM recordings WHERE id=?", (rid,))["file"])
+    assert first.exists() and not src.exists()
+    adbreaks._do_remove(rid, db.one("SELECT * FROM recordings WHERE id=?", (rid,)), [[10, 15]], False, noop)
+    second = Path(db.one("SELECT file FROM recordings WHERE id=?", (rid,))["file"])
+    assert second.exists() and second != first and not first.exists()
+    assert second.name == "Test Show (2026-12-04 1000) (no commercials 2).mp4"
+    assert abs(adbreaks.media.probe(str(second))[0] - (2 * SHOW - 5)) <= 1
 
 
 @needs_ffmpeg
