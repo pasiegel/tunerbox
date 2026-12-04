@@ -56,6 +56,24 @@ table.grid { width: 100%; border-collapse: collapse; }
 .tag.manual { background: var(--c-s11); } .tag.weak { background: var(--warn); color: #000; } .tag.none { background: #555; } .tag.auto { background: #1f6a43; }
 .acts { white-space: nowrap; text-align: right; }
 .acts .btn { margin-left: 4px; }
+/* Setup › DVR › Commercials… */
+.ads-dlg { width: min(980px, 96vw); }
+.ads-body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+.ads-state.bad { color: var(--bad); }
+.ads-bar { height: 6px; border-radius: 3px; background: var(--c-fg-1a); overflow: hidden; }
+.ads-bar i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .4s; }
+.ads-cuts { display: flex; flex-direction: column; gap: 8px; }
+.ads-cut { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.ads-cut.off { opacity: .5; }
+.ads-cut .ads-times { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ads-cut .ads-times input { width: 7.5em; font-variant-numeric: tabular-nums; }
+.ads-pics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; grid-column: 1 / -1; }
+.ads-pics figure { margin: 0; }
+.ads-pics img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #000; border-radius: 4px; display: block; }
+.ads-pics figcaption { font-size: 11px; color: var(--dim); margin-top: 2px; }
+.ads-pics .cut img { outline: 2px solid var(--bad); outline-offset: -2px; }
+.ads-keep { display: flex; gap: 6px; align-items: center; }
+.ads-dlg .dlg-foot { position: sticky; bottom: 0; background: var(--panel); padding-bottom: 12px; margin-bottom: -16px; }
 .grid tr.fd-open td { border-bottom: 0; }
 .fd-row > td { padding-top: 0; }
 .fd-list { list-style: none; margin: 6px 0; padding: 0; }

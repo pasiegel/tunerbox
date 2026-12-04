@@ -232,6 +232,8 @@ MIGRATIONS = [
     lambda c: _add_column(c, "sources", "priority", "INTEGER DEFAULT 0"),        # playlist order (ties go to the first)
     lambda c: _add_column(c, "rules", "keep_last", "INTEGER DEFAULT 0"),         # DVR: keep the newest N (0 = all)
     lambda c: _add_column(c, "rules", "watched_days", "INTEGER DEFAULT 0"),      # DVR: delete watched after N days
+    lambda c: _add_column(c, "recordings", "ad_breaks", "TEXT DEFAULT ''"),      # commercials found (adbreaks.py), JSON
+    lambda c: _add_column(c, "recordings", "ads_removed", "INTEGER DEFAULT 0"),  # 1 once they've been taken out
 ]
 
 

@@ -835,6 +835,13 @@ function recWatched(r) {
   }
   return '<span class="tag new">New</span>';
 }
+let REC_ROWS = new Map(), REC_POLL;
+function adsNote(r) {
+  const j = r.ads_job;
+  if (j) return `<div class="muted small">${j.kind === "find" ? "Finding commercials" : "Removing commercials"}`
+    + `${j.state === "waiting" ? " (waiting)" : ` ${Math.round(j.progress * 100)}%`}</div>`;
+  return r.ads_removed ? '<div><span class="tag auto">No commercials</span></div>' : "";
+}
 function recTables(recs, rules) {
   const series = new Map(rules.map((r) => [r.id, r]));
   const prog = (r, extra = "") => `<td>${esc(r.title || "Recording")}${r.subtitle ? ` <span class="muted">· ${esc(r.subtitle)}</span>` : ""}`
@@ -853,9 +860,11 @@ function recTables(recs, rules) {
         + `${ch(r)}<td>${fmt(r.start)}</td><td>${recLen(r.stop - r.start)}</td><td class="acts">${btn("cancel", "Cancel")}</td>` },
     { id: "done", title: "Recorded", head: ["Program", "Channel", "Recorded", "Length", "Size", "Watched", ""],
       rows: recs.filter((r) => (r.status === "done" || r.status === "cancelled") && r.file).sort((a, b) => b.start - a.start),
-      row: (r) => `${prog(r, r.status === "cancelled" ? '<div class="muted small">Stopped early</div>' : "")}${ch(r)}`
+      row: (r) => `${prog(r, (r.status === "cancelled" ? '<div class="muted small">Stopped early</div>' : "") + adsNote(r))}${ch(r)}`
         + `<td>${fmt(r.start)}</td><td>${recLen(r.duration || r.stop - r.start)}</td><td>${recSize(r.size)}</td><td>${recWatched(r)}</td>`
-        + `<td class="acts"><a class="btn small" href="/api/recordings/${r.id}/file" target="_blank">Open</a>${btn("del", "Delete")}</td>` },
+        + `<td class="acts"><a class="btn small" href="/api/recordings/${r.id}/file" target="_blank">Open</a>`
+        + `<a class="btn small" href="/api/recordings/${r.id}/file?download=1" download title="Save the recording's file on this device">Download</a>`
+        + `<button class="btn small" data-a="ads" title="Find this recording's commercials and remove them">Commercials…</button>${btn("del", "Delete")}</td>` },
     { id: "failed", title: "Didn't record", head: ["Program", "Channel", "When", "Why", ""],
       rows: recs.filter((r) => r.status === "failed" || (r.status === "cancelled" && !r.file)).sort((a, b) => b.start - a.start),
       row: (r) => `${prog(r)}${ch(r)}<td>${fmt(r.start)}</td><td class="muted small">${esc(r.error || (r.status === "cancelled" ? "Cancelled" : ""))}</td>`
@@ -869,6 +878,9 @@ function recTables(recs, rules) {
     `${count(done.length, "recording")}${bytes ? ` (${recSize(bytes)})` : ""}`,
     done.filter((r) => !r.watched).length && `${done.filter((r) => !r.watched).length} not watched yet`,
   ].filter(Boolean).join(" · ") : "";
+  REC_ROWS = new Map(recs.map((r) => [String(r.id), r]));
+  clearTimeout(REC_POLL);      // a recording's commercials being found or removed: its row follows along
+  if (recs.some((r) => r.ads_job)) REC_POLL = setTimeout(() => { if (!$("tab-dvr").classList.contains("hidden")) loaders.dvr(); }, 3000);
   const shown = groups.filter((g) => g.rows.length);
   $("rec-body").innerHTML = shown.map((g) => `<h4 class="rec-group">${g.title} <span class="muted">${g.rows.length}</span></h4>`
     + `<table class="grid" data-group="${g.id}"><thead><tr>${g.head.map((h) => `<th>${h}</th>`).join("")}</tr></thead>`
@@ -904,8 +916,133 @@ document.querySelector("#tab-dvr").addEventListener("click", async (e) => {
   if (b.dataset.a === "del" && confirm("Delete this recording and its file?")) await api(`/api/recordings/${id}?delete=1`, { method: "DELETE" });
   if (b.dataset.a === "remove") await api(`/api/recordings/${id}?delete=1`, { method: "DELETE" });     // no file to lose
   if (b.dataset.a === "rule") await api(`/api/rules/${id}`, { method: "DELETE" });
+  if (b.dataset.a === "ads") { openAds(id); return; }
   loaders.dvr();
 });
+
+// ---------------------------------------------------------------- a recording's commercials
+// Found and removed only when asked: the cuts found are shown with pictures either side, can be changed,
+// turned off or added to, then taken out (re-encoded, so it takes a while). The job carries on if this is closed.
+const ADS = { id: null, cuts: [], dur: 0, timer: null, state: "" };
+const adsClock = (s) => {
+  s = Math.max(0, s); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = (s % 60).toFixed(1).padStart(4, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+};
+function adsParse(v) {        // "8:19.6", "1:02:03", "499.6" -> seconds (NaN when it isn't a time)
+  const p = String(v).trim().split(":");
+  if (!p[0] || p.length > 3 || p.some((x) => x === "" || isNaN(x))) return NaN;
+  return p.reduce((t, x) => t * 60 + parseFloat(x), 0);
+}
+const adsLen = (s) => (s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`);
+const adsPic = (t, label, cut) => `<figure class="${cut ? "cut" : ""}"><img loading="lazy" alt="" src="/api/recordings/${ADS.id}/frame?t=${Math.max(0, t).toFixed(2)}&w=240">`
+  + `<figcaption>${label} · ${adsClock(t)}</figcaption></figure>`;
+function adsRender() {
+  $("ads-cuts").innerHTML = ADS.cuts.map((c, i) => `<div class="ads-cut${c.on ? "" : " off"}" data-i="${i}">`
+    + `<label class="small"><input type="checkbox" data-f="on"${c.on ? " checked" : ""}> Cut ${i + 1}</label>`
+    + `<span class="ads-times"><input data-f="s" value="${adsClock(c.s)}" aria-label="Starts"> to <input data-f="e" value="${adsClock(c.e)}" aria-label="Ends">`
+    + ` <span class="muted small">${adsLen(c.e - c.s)}</span></span>`
+    + `<button type="button" class="btn small ghost-danger" data-f="x" title="Don't cut this">✕</button>`
+    // inside the cut, past the black second its edges sit on, so the pictures show the ad itself
+    + `<div class="ads-pics">${adsPic(c.s - 1, "Show, before")}${adsPic(c.s + Math.min(2.5, (c.e - c.s) / 2), "Cut, start", true)}`
+    + `${adsPic(c.e - Math.min(2.5, (c.e - c.s) / 2), "Cut, end", true)}${adsPic(c.e + 0.5, "Show, after")}</div></div>`).join("")
+    || '<p class="muted small">No cuts. Find commercials, or add a cut by hand.</p>';
+  adsSum();
+}
+function adsSum() {
+  const on = ADS.cuts.filter((c) => c.on), gone = on.reduce((t, c) => t + (c.e - c.s), 0);
+  $("ads-sum").textContent = on.length ? `Removes ${on.length} cut${on.length === 1 ? "" : "s"}, ${adsLen(gone)}`
+    + (ADS.dur ? `: the recording becomes ${adsLen(ADS.dur - gone)} (now ${adsLen(ADS.dur)}).` : ".") : "";
+  const busy = ADS.state === "running" || ADS.state === "waiting";
+  $("ads-remove").disabled = busy || !on.length;
+  $("ads-find").disabled = busy;
+  $("ads-add").disabled = busy;
+  $("ads-stop").classList.toggle("hidden", !busy);
+}
+async function adsRefresh(load) {
+  let s;
+  try { s = await api(`/api/recordings/${ADS.id}/commercials`); } catch (e) { $("ads-state").textContent = e.message; return; }
+  const j = s.job, was = ADS.state;
+  ADS.state = j ? j.state : "";
+  ADS.dur = (s.found && s.found.duration) || s.duration || ADS.dur;
+  const busy = ADS.state === "running" || ADS.state === "waiting";
+  // the cuts found: when the dialog opens, and when a search just finished
+  if (load || ((was === "running" || was === "waiting") && j && j.kind === "find" && j.state === "done")) {
+    ADS.cuts = ((s.found && s.found.cuts) || []).map(([a, b]) => ({ s: a, e: b, on: true }));
+    adsRender();
+  }
+  if ((was === "running" || was === "waiting") && j && j.kind === "remove" && j.state === "done") { ADS.cuts = []; adsRender(); loaders.dvr(); }
+  const st = $("ads-state");
+  st.classList.toggle("bad", !!(j && j.state === "error"));
+  st.textContent = busy ? `${j.step}${j.state === "running" ? ` · ${Math.round(j.progress * 100)}%` : ""}`
+    : j && j.state === "error" ? `Didn't work: ${j.error}`
+    : j && j.state === "stopped" ? "Stopped."
+    : j && j.note ? j.note
+    : s.removed ? "This recording's commercials have been removed."
+    : s.found ? `Looked for ${new Date(s.found.found * 1000).toLocaleString()}.` : "Not looked for yet: press Find commercials (about 2 minutes for an hour).";
+  $("ads-bar").classList.toggle("hidden", !busy);
+  $("ads-bar").firstElementChild.style.width = `${Math.round(((j && j.progress) || 0) * 100)}%`;
+  $("ads-dlg-sub").textContent = s.file || "";
+  adsSum();
+  clearTimeout(ADS.timer);
+  if (busy && !$("ads-dlg").classList.contains("hidden")) ADS.timer = setTimeout(() => adsRefresh(false), 1500);
+}
+function openAds(id) {
+  const r = REC_ROWS.get(String(id)) || {};
+  Object.assign(ADS, { id, cuts: [], dur: r.duration || 0, state: "" });
+  $("ads-dlg-title").textContent = `Commercials: ${r.title || "Recording"}${r.subtitle ? ` · ${r.subtitle}` : ""}`;
+  $("ads-keep").checked = false;
+  $("ads-state").textContent = "";
+  adsRender();
+  $("ads-dlg").classList.remove("hidden");
+  adsRefresh(true);
+}
+function closeAds() { clearTimeout(ADS.timer); $("ads-dlg").classList.add("hidden"); loaders.dvr(); }
+$("ads-close").onclick = closeAds;
+libModal("ads-dlg", closeAds);
+$("ads-cuts").addEventListener("change", (e) => {
+  const box = e.target.closest(".ads-cut"); if (!box) return;
+  const c = ADS.cuts[+box.dataset.i], f = e.target.dataset.f;
+  if (f === "on") { c.on = e.target.checked; box.classList.toggle("off", !c.on); adsSum(); return; }
+  const t = adsParse(e.target.value);
+  if (isNaN(t) || t < 0 || (ADS.dur && t > ADS.dur)) { toast("Type a time like 8:19.6 (minutes:seconds)"); e.target.value = adsClock(c[f]); return; }
+  c[f] = t;
+  if (c.e <= c.s) { toast("A cut has to end after it starts"); }
+  ADS.cuts.sort((a, b) => a.s - b.s);
+  adsRender();
+});
+$("ads-cuts").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-f=x]"); if (!b) return;
+  ADS.cuts.splice(+b.closest(".ads-cut").dataset.i, 1);
+  adsRender();
+});
+$("ads-add").onclick = () => {
+  const last = ADS.cuts.length ? ADS.cuts[ADS.cuts.length - 1].e : 0;
+  const s = Math.min(last + 60, Math.max(0, (ADS.dur || last + 120) - 60));
+  ADS.cuts.push({ s, e: Math.min(s + 60, ADS.dur || s + 60), on: true });
+  ADS.cuts.sort((a, b) => a.s - b.s);
+  adsRender();
+};
+$("ads-find").onclick = async () => {
+  if (ADS.cuts.length && !confirm("Look again? The cuts below are replaced by what's found.")) return;
+  try { await api(`/api/recordings/${ADS.id}/commercials/find`, { method: "POST" }); ADS.state = "running"; } catch (e) { toast(e.message); }
+  adsRefresh(false);
+};
+$("ads-stop").onclick = async () => {
+  try { await api(`/api/recordings/${ADS.id}/commercials/stop`, { method: "POST" }); } catch (e) { toast(e.message); }
+  adsRefresh(false);
+};
+$("ads-remove").onclick = async () => {
+  const on = ADS.cuts.filter((c) => c.on);
+  if (on.some((c) => !(c.e > c.s))) { toast("A cut has to end after it starts"); return; }
+  const keep = $("ads-keep").checked;
+  if (!confirm(`Remove ${on.length} cut${on.length === 1 ? "" : "s"} (${adsLen(on.reduce((t, c) => t + c.e - c.s, 0))}) from this recording? `
+    + (keep ? "The original file is kept next to the new one." : "The original file is deleted once the new copy is made."))) return;
+  try {
+    await api(`/api/recordings/${ADS.id}/commercials/remove`, { method: "POST", body: { cuts: on.map((c) => [c.s, c.e]), keep_original: keep } });
+    ADS.state = "running";
+  } catch (e) { toast(e.message); }
+  adsRefresh(false);
+};
 
 // ---------------------------------------------------------------- tuners in use
 const TN_WHO = { tv: "📺", dvr: "⏺", app: "🔌", setup: "⚙", roku: "📺" };

@@ -21,7 +21,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTe
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import bundle, compress, config, connections, https, db, dvr, epg, fightdb, gamestats, guide, hls, home, jobs, library, libtasks, lineup, logview, matcher, media, multiview, mvstream, remote, scoreboard, sources, sports, tracks, vod
+from . import adbreaks, bundle, compress, config, connections, https, db, dvr, epg, fightdb, gamestats, guide, hls, home, jobs, library, libtasks, lineup, logview, matcher, media, multiview, mvstream, remote, scoreboard, sources, sports, tracks, vod
 from . import streaming, tuner
 from .streaming import ffmpeg_stream, stop_client
 from . import reminders  # noqa: I001
@@ -1509,9 +1509,11 @@ def api_recordings():
     rows = db.rows("SELECT * FROM recordings ORDER BY CASE status WHEN 'recording' THEN 0 WHEN 'scheduled' THEN 1 ELSE 2 END, "
                    "CASE WHEN status IN ('scheduled','recording') THEN start ELSE -start END")
     clash = dvr.conflicts()
+    ads = adbreaks.jobs()
     for r in rows:
         r["conflict"] = clash.get(r["id"], "") if r["status"] == "scheduled" else ""
         r["size"] = dvr.file_size(r)
+        r["ads_job"] = ads.get(r["id"])       # commercials being found or removed now
     return rows
 
 
@@ -1560,6 +1562,8 @@ def api_record_manual(number: int = Body(...), start: int = Body(...), minutes: 
 def api_cancel(request: Request, rid: int, delete: int = 0):
     if delete and config.get("require_pairing"):
         _trusted(request)        # deleting a recorded file is a setup change; cancelling isn't
+    if delete:
+        adbreaks.stop(rid)       # finding or removing its commercials: stopped, so the file can go
     dvr.cancel(rid, bool(delete))
     return {"ok": True}
 
@@ -1596,12 +1600,68 @@ def api_home_sports():
 
 
 @app.get("/api/recordings/{rid}/file")
-def api_rec_file(rid: int):
+def api_rec_file(rid: int, download: int = 0):
+    """A recording's file: played in the browser, or with download=1 saved (Setup › DVR › Download)."""
     r = db.one("SELECT file FROM recordings WHERE id=?", (rid,))
     if not r or not r["file"] or not Path(r["file"]).exists():
         raise HTTPException(404)
     media = "video/mp4" if r["file"].endswith(".mp4") else "video/mp2t"
-    return FileResponse(r["file"], media_type=media)
+    return FileResponse(r["file"], media_type=media, filename=Path(r["file"]).name if download else None)
+
+
+# A recording's commercials (Setup › DVR › Commercials…): found and removed only when asked (adbreaks.py)
+def _ads(fn, rid, *args):
+    try:
+        out = fn(rid, *args)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from None
+    if out is None:
+        raise HTTPException(404, "No such recording")
+    return out
+
+
+@app.get("/api/recordings/{rid}/commercials")
+def api_rec_ads(rid: int):
+    """{"job", "found", "removed", "duration", "file"}: what's running, the breaks found last time
+    ({"cuts": [[start, end]], "logo", "duration", "found"}) and whether they've been taken out."""
+    return _ads(adbreaks.status, rid)
+
+
+@app.post("/api/recordings/{rid}/commercials/find")
+def api_rec_ads_find(request: Request, rid: int):
+    if config.get("require_pairing"):
+        _trusted(request)
+    return _ads(adbreaks.start_find, rid)
+
+
+@app.post("/api/recordings/{rid}/commercials/remove")
+def api_rec_ads_remove(request: Request, rid: int, cuts: list[list[float]] = Body(...), keep_original: bool = Body(False)):
+    """Re-encode the recording without the cuts ([[start, end]] seconds); it then plays the new file, and the
+    old one is deleted unless keep_original."""
+    if config.get("require_pairing"):
+        _trusted(request)
+    if any(len(c) != 2 or not c[0] < c[1] for c in cuts):
+        raise HTTPException(400, "Each cut needs a start before its end")
+    return _ads(adbreaks.start_remove, rid, cuts, keep_original)
+
+
+@app.post("/api/recordings/{rid}/commercials/stop")
+def api_rec_ads_stop(rid: int):
+    return _ads(adbreaks.stop, rid)
+
+
+@app.get("/api/recordings/{rid}/frame")
+def api_rec_frame(rid: int, t: float = 0, w: int = 240):
+    """One frame of a recording at t seconds as a JPEG (the pictures either side of a commercial cut)."""
+    r = db.one("SELECT file FROM recordings WHERE id=?", (rid,))
+    if not r or not r["file"] or not Path(r["file"]).exists():
+        raise HTTPException(404)
+    jpeg = adbreaks.frame(r["file"], t, w)
+    if not jpeg:
+        raise HTTPException(404, "No picture there")
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/api/rules")

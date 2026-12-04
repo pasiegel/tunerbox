@@ -483,6 +483,29 @@
   </div>
 </div>
 <!-- My Library settings: TMDB, video and the automatic tasks, saved together -->
+<div id="ads-dlg" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="ads-dlg-title">
+  <div class="modal-box fit ads-dlg">
+    <div class="modal-head">
+      <div><b id="ads-dlg-title">Commercials</b><div class="muted small" id="ads-dlg-sub"></div></div>
+      <button type="button" class="btn" id="ads-close">Close</button>
+    </div>
+    <div class="ads-body">
+      <p class="muted small dlg-note">TunerBox looks for where the channel's logo goes away and the picture goes black and quiet. Check each cut (the pictures are the show before it, the start and end of what's cut, and the show after), change or add any, then remove them. The new copy is re-encoded so the cuts are exact to the frame: that takes a while and keeps the computer busy.</p>
+      <div id="ads-state" class="ads-state"></div>
+      <div class="ads-bar hidden" id="ads-bar"><i></i></div>
+      <div id="ads-cuts" class="ads-cuts"></div>
+      <div id="ads-sum" class="small muted"></div>
+      <div class="dlg-foot">
+        <button type="button" class="btn small" id="ads-find">Find commercials</button>
+        <button type="button" class="btn small" id="ads-add" title="Cut a part by hand: type where it starts and ends">Add a cut</button>
+        <span class="grow"></span>
+        <label class="small ads-keep" title="Otherwise it's deleted once the new copy is made"><input type="checkbox" id="ads-keep"> Keep the original file</label>
+        <button type="button" class="btn hidden" id="ads-stop">Stop</button>
+        <button type="button" class="btn primary" id="ads-remove">Remove commercials</button>
+      </div>
+    </div>
+  </div>
+</div>
 <div id="tmdb-dlg" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="tmdb-dlg-title">
   <div class="modal-box fit lib-small-dlg">
     <div class="modal-head">
