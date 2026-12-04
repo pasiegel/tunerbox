@@ -1083,7 +1083,9 @@ html:not(.phone) #gstats .gs-head, html:not(.phone) #gs-teams, html:not(.phone) 
 /* wide (made bigger): both teams' players side by side, the plays in two columns, the scores in a grid */
 .gs-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.6em; }
 .gs-colh { font-size: .8em; font-weight: 800; letter-spacing: .08em; color: var(--a-sports); margin-bottom: .2em; }
-#gstats.wide #gs-body[data-tab="plays"] { columns: 2; column-gap: 1.6em; }
+/* the columns are on the plays' own box, not the scrolling panel: columns on a box only a few lines tall
+   send whatever doesn't fit into more columns off to the side, out of reach */
+#gstats.wide #gs-body[data-tab="plays"] .gs-plays { columns: 2; column-gap: 1.6em; }
 #gstats.wide #gs-body[data-tab="scores"] { display: grid; grid-template-columns: repeat(auto-fill, minmax(18em, 1fr)); gap: .7em; align-content: start; }
 #gstats.wide #gs-body[data-tab="scores"] .gs-game { margin-bottom: 0; }
 .gs-play { break-inside: avoid; padding: .45em 0; border-bottom: 1px solid var(--line); font-size: .95em; }

@@ -63,6 +63,41 @@ def test_the_cut_command_joins_the_kept_parts(monkeypatch):
     assert cmd[cmd.index("-c:v") + 1] == "libx264" and cmd[-1] == "out.mp4"
 
 
+def test_ffmpeg_runs_behind_live_tv(monkeypatch):
+    seen = {}
+
+    class P:
+        def __init__(self, cmd, **kw):
+            seen.update(cmd=cmd, **kw)
+    monkeypatch.setattr(adbreaks.subprocess, "Popen", P)
+    monkeypatch.setattr(adbreaks, "_encoder", {streaming.ffmpeg_bin(): "libx264"})      # no encoder test run
+    adbreaks._popen(["ffmpeg", "-i", "x"])
+    if adbreaks.os.name == "nt":
+        assert seen["creationflags"] & adbreaks.subprocess.BELOW_NORMAL_PRIORITY_CLASS
+    elif shutil.which("nice"):
+        assert seen["cmd"][:3] == ["nice", "-n", "10"]
+    assert 2 <= adbreaks.threads() <= max(2, adbreaks.os.cpu_count() or 2)
+    cmd = adbreaks.cut_cmd("in.mp4", "out.mp4", [[0, 10]], 5_000_000)
+    assert cmd.count("-threads") == 2 and "-filter_complex_threads" in cmd
+
+
+def test_a_removal_needs_room_for_the_new_copy(tmp_path, monkeypatch):
+    f = tmp_path / "rec.mp4"
+    f.write_bytes(b"x" * 1000)
+    # a quarter cut out: three quarters of the file, plus the margin recordings keep
+    assert adbreaks.space_needed(f, [[0, 25]], 100) == 750 + adbreaks.FREE_MARGIN
+    usage = type("U", (), {"free": adbreaks.FREE_MARGIN + 700})
+    monkeypatch.setattr(adbreaks.shutil, "disk_usage", lambda p: usage)
+    with pytest.raises(ValueError, match="Not enough disk space"):
+        adbreaks.check_space(f, [[0, 25]], 100)
+    usage.free = adbreaks.FREE_MARGIN + 800
+    adbreaks.check_space(f, [[0, 25]], 100)
+    rid = _rec(tmp_path, name="full.mp4", duration=100)
+    usage.free = 10
+    r = TestClient(api.app).post(f"/api/recordings/{rid}/commercials/remove", json={"cuts": [[0, 25]]})
+    assert r.status_code == 409 and "Not enough disk space" in r.json()["detail"]
+
+
 # ------------------------------------------------------------------ the API, without ffmpeg
 def _rec(tmp_path, status="done", name="Show (2026-12-04 1000).mp4", data=b"x" * 2000, **kw):
     f = tmp_path / name

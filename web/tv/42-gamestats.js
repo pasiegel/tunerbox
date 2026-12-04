@@ -249,7 +249,8 @@ function gsRender(msg) {
   } else if (tab.label === "Team") {
     html = gsTable(["", ...d.teams.map((t) => t.abbr)], d.team_stats.map((s) => [esc(s.label), ...s.values.map(esc)]), "team");
   } else {
-    html = d.plays.map((p) => `<div class="gs-play${p.score ? " score" : ""}"><small>${esc(p.when)}</small>${esc(p.text)}</div>`).join("");
+    // in a box of their own: a wide panel puts that in two columns, and the panel scrolls it up and down
+    html = `<div class="gs-plays">${d.plays.map((p) => `<div class="gs-play${p.score ? " score" : ""}"><small>${esc(p.when)}</small>${esc(p.text)}</div>`).join("")}</div>`;
   }
   body.innerHTML = html;
   gsFit();

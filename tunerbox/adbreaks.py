@@ -14,11 +14,15 @@ works, otherwise libx264, at about the recording's own bitrate. The recording th
 one is deleted, or kept next to it when asked.
 
 One find or removal runs at a time (they're heavy); others wait their turn. Nothing here runs unless asked.
+Its ffmpeg runs at a lower priority (below normal on Windows, nice 10 elsewhere) with half the CPU's threads at
+most, so live TV and recordings come first, and a removal only starts with room for the new copy plus the
+margin recordings keep.
 """
 import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -43,7 +47,9 @@ MIN_BREAK = 60              # shorter runs without the logo are the show (a dark
 SNAP_STRONG = 30            # how far an edge may move to a black frame that's also silent
 SNAP_WEAK = 15              # ... to a black frame or a silence
 MIN_CUT = 1.0               # cuts shorter than this are left out
+FREE_MARGIN = 2_000_000_000  # left free besides the new copy (as recordings keep: dvr.MIN_FREE_START)
 SILENCE = "silencedetect=n=-45dB:d=0.3"
+LOW = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 BLACK = "blackdetect=d=0.1:pix_th=0.10"
 
 _jobs = {}                  # recording id -> {"kind", "state", "step", "progress", "error", "note"}
@@ -57,11 +63,23 @@ class Stopped(Exception):
     pass
 
 
+# ------------------------------------------------------------------ ffmpeg, behind live TV
+def threads():
+    """How many threads an ffmpeg here may use: half the CPU's, at least 2."""
+    return max(2, (os.cpu_count() or 2) // 2)
+
+
+def _popen(cmd, **kw):
+    """ffmpeg started at a lower priority than live TV's: below normal on Windows, nice 10 elsewhere."""
+    if os.name != "nt" and shutil.which("nice"):
+        cmd = ["nice", "-n", "10", *cmd]            # nice execs ffmpeg: the same process, so kill() still reaches it
+    return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW | LOW, **kw)
+
+
 # ------------------------------------------------------------------ finding
 def _run(cmd, rid=None, **kw):
     """Run ffmpeg, stoppable through rid; -> (returncode, stderr text)."""
-    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                         creationflags=NO_WINDOW, **kw)
+    p = _popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **kw)
     if rid is not None:
         _procs[rid] = p
     try:
@@ -84,10 +102,9 @@ def logo_track(path, duration=0.0, rid=None, progress=lambda f: None):
     bh, bw = int(H * CORNER), int(W * CORNER)
     size = W * H
     with tempfile.TemporaryFile() as errf:
-        p = subprocess.Popen([ffmpeg_bin(), "-hide_banner", "-nostats", "-nostdin", "-skip_frame", "nokey", "-i", str(path),
-                              "-an", "-sn", "-dn", "-vf", f"scale={W}:{H},format=gray,showinfo", "-fps_mode", "passthrough",
-                              "-f", "rawvideo", "-"], stdout=subprocess.PIPE, stderr=errf, stdin=subprocess.DEVNULL,
-                             creationflags=NO_WINDOW)
+        p = _popen([ffmpeg_bin(), "-hide_banner", "-nostats", "-nostdin", "-threads", str(threads()), "-skip_frame", "nokey",
+                    "-i", str(path), "-an", "-sn", "-dn", "-vf", f"scale={W}:{H},format=gray,showinfo", "-fps_mode", "passthrough",
+                    "-f", "rawvideo", "-"], stdout=subprocess.PIPE, stderr=errf)
         if rid is not None:
             _procs[rid] = p
         packed, counts, n = [], None, 0
@@ -127,8 +144,9 @@ def logo_track(path, duration=0.0, rid=None, progress=lambda f: None):
     pixels = int(mask.sum())
     if pixels < LOGO_MIN:
         return times[:n], None, pixels
-    allbits = np.concatenate(packed)[:n]
-    shown = np.unpackbits(allbits, axis=1, count=counts.size)[:, mask].mean(axis=1) >= LOGO_ON
+    # scored a chunk at a time: unpacked all at once it'd be ~30 KB a keyframe (100 MB+ an hour)
+    shown = np.concatenate([np.unpackbits(c, axis=1, count=counts.size)[:, mask].mean(axis=1) >= LOGO_ON
+                            for c in packed])[:n]
     return times[:n], shown, pixels
 
 
@@ -154,7 +172,7 @@ def logo_breaks(times, shown, duration):
 
 def silences(path, rid=None):
     """[(start, end)] of the recording's silences."""
-    _, err = _run([ffmpeg_bin(), "-hide_banner", "-nostats", "-nostdin", "-i", str(path), "-vn", "-sn", "-dn",
+    _, err = _run([ffmpeg_bin(), "-hide_banner", "-nostats", "-nostdin", "-threads", str(threads()), "-i", str(path), "-vn", "-sn", "-dn",
                    "-af", SILENCE, "-f", "null", "-"], rid)
     out, start = [], None
     for m in re.finditer(r"silence_(start|end): (-?[\d.]+)", err):
@@ -169,7 +187,7 @@ def silences(path, rid=None):
 def blacks(path, at, length, rid=None):
     """[(start, end)] of black frames between at and at + length."""
     at = max(0.0, at)
-    _, err = _run([ffmpeg_bin(), "-hide_banner", "-nostats", "-nostdin", "-ss", f"{at:.3f}", "-t", f"{length:.3f}",
+    _, err = _run([ffmpeg_bin(), "-hide_banner", "-nostats", "-nostdin", "-threads", str(threads()), "-ss", f"{at:.3f}", "-t", f"{length:.3f}",
                    "-i", str(path), "-an", "-sn", "-dn", "-vf", f"scale=320:-2,{BLACK}", "-f", "null", "-"], rid)
     return [(at + float(a), at + float(b))
             for a, b in re.findall(r"black_start:(-?[\d.]+) black_end:(-?[\d.]+)", err)]
@@ -280,8 +298,9 @@ def cut_cmd(src, out, parts, rate):
                   f"[0:a:0]atrim={s:.3f}:{e:.3f},asetpts=PTS-STARTPTS[a{i}]")
         joins.append(f"[v{i}][a{i}]")
     graph = ";".join(fc) + ";" + "".join(joins) + f"concat=n={len(parts)}:v=1:a=1[v][a]"
-    return [ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(src),
-            "-filter_complex", graph, "-map", "[v]", "-map", "[a]", *encoder(rate),
+    n = str(threads())
+    return [ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", n, "-i", str(src),
+            "-filter_complex", graph, "-filter_complex_threads", n, "-map", "[v]", "-map", "[a]", *encoder(rate), "-threads", n,
             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4", str(out)]
 
 
@@ -297,8 +316,7 @@ def cut(src, out, cuts, rid=None, progress=lambda f: None):
     total = sum(e - s for s, e in parts)
     rate = src.stat().st_size * 8 / duration * 0.95       # the video's share, about
     part = out.with_name(out.name + ".part")
-    p = subprocess.Popen(cut_cmd(src, part, parts, rate), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    p = _popen(cut_cmd(src, part, parts, rate), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if rid is not None:
         _procs[rid] = p
     errs = []
@@ -322,6 +340,21 @@ def cut(src, out, cuts, rid=None, progress=lambda f: None):
     finally:
         part.unlink(missing_ok=True)
     return total
+
+
+def space_needed(src, cuts, duration):
+    """Bytes a removal needs free: about the kept share of the recording, plus FREE_MARGIN."""
+    size = Path(src).stat().st_size
+    kept = sum(e - s for s, e in keep_parts(cuts, duration)) / duration if duration else 1.0
+    return int(size * kept) + FREE_MARGIN
+
+
+def check_space(src, cuts, duration):
+    """ValueError when the recording's folder hasn't room for the new copy and the margin."""
+    need, free = space_needed(src, cuts, duration), shutil.disk_usage(Path(src).parent).free
+    if free < need:
+        raise ValueError(f"Not enough disk space: removing these needs about {need / 1e9:.1f} GB free, "
+                         f"and there's {free / 1e9:.1f} GB")
 
 
 def new_name(path):
@@ -379,6 +412,7 @@ def start_remove(rid, cuts, keep_original=False):
     cuts = tidy(cuts, rec.get("duration") or 0)
     if not cuts:
         raise ValueError("No commercials to remove")
+    check_space(rec["file"], cuts, rec.get("duration") or 0)
     return _start(rid, "remove", lambda prog: _do_remove(rid, rec, cuts, keep_original, prog))
 
 
@@ -440,6 +474,7 @@ def _do_find(rid, rec, prog):
 def _do_remove(rid, rec, cuts, keep_original, prog):
     src = Path(rec["file"])
     out = new_name(src)
+    check_space(src, cuts, media.probe(str(src))[0])       # again: it may have waited its turn behind another
     prog(0.0, "Removing the commercials")
     cut(src, out, cuts, rid, lambda f: prog(f, "Removing the commercials"))
     length = media.probe(str(out))[0]
