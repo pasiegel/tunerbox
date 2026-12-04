@@ -235,3 +235,8 @@ def test_a_search_can_be_stopped(recording, tmp_path):
             break
         time.sleep(0.1)
     assert j["state"] in ("stopped", "done")       # done only if it finished before the stop got there
+
+
+def test_the_bundled_font_is_served_as_a_font():
+    r = TestClient(api.app).get("/static/vendor/inter/inter-latin.woff2")
+    assert r.status_code == 200 and r.headers["content-type"] == "font/woff2" and r.content[:4] == b"wOF2"

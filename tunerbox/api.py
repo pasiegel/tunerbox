@@ -4,6 +4,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import mimetypes
 import os
 import re
 import threading
@@ -2287,5 +2288,6 @@ async def _other_sites(request: Request, call_next):
     return await call_next(request)
 
 
+mimetypes.add_type("font/woff2", ".woff2")      # web/vendor/inter: unknown to Python on some systems
 app.mount("/static", StaticFiles(directory=config.WEB), name="static")
 app.add_middleware(compress.Gzip)      # added last, so it's outermost: it sees each answer as it goes out
