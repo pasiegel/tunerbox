@@ -212,7 +212,9 @@ def test_show_details_are_asked_for_the_picked_lineup(monkeypatch):
 
 def test_a_failed_request_is_tried_again_soon(monkeypatch):
     """Gracenote lists only upcoming airings: after a timeout, waiting the full AIRDATE_RETRY could miss them."""
-    t0 = int(epg.time.time()) // 1800 * 1800
+    # the next half hour's show: still on after the clock moves AIRDATE_FAIL_RETRY on (this half hour's
+    # could have ended by then, whenever in the half hour the test runs, and an ended show isn't looked up)
+    t0 = int(epg.time.time()) // 1800 * 1800 + 1800
     _gn_store(t0)
     calls = []
     _fake_overview(monkeypatch, TimeoutError("timed out"), calls)
