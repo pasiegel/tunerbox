@@ -51,9 +51,9 @@ def test_programmes_kept_by_id_and_by_display_name():
 def test_programme_fields_and_episode_numbers():
     out = parse()
     (row,) = out["cnn.us"]
-    channel, start, stop, title, sub, desc, ep, cat, rating, icon, new, live, genres = row
-    assert (channel, sub, desc, ep, cat, icon, new, live, genres) == (
-        "x:cnn.us", "Tonight", "News.", "S01E02", "News", "http://i/ac.jpg", 1, 0, "")
+    channel, start, stop, title, sub, desc, ep, cat, rating, icon, new, live, genres, meta = row
+    assert (channel, sub, desc, ep, cat, icon, new, live, genres, meta) == (
+        "x:cnn.us", "Tonight", "News.", "S01E02", "News", "http://i/ac.jpg", 1, 0, "", ("", "", ""))
     (late,) = out["other.us"]
     assert late[6] == "S03E07"                               # onscreen wins over xmltv_ns
 

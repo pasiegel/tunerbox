@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -180,7 +181,9 @@ def fetch_gracenote(progress=None):
                         f"gn:{num}", start, stop, p.get("title") or "", sub, p.get("shortDesc") or "",
                         ep, cat, ev.get("rating") or "",
                         GN_IMG.format(ev["thumbnail"]) if ev.get("thumbnail") else "",
-                        int("New" in flags), int("Live" in flags))
+                        int("New" in flags), int("Live" in flags),
+                        "", ((p.get("tmsId") or p.get("id") or "").upper(),
+                             (p.get("seriesId") or ev.get("seriesId") or "").upper(), ""))
             if progress:
                 progress(i + 1, len(steps))
             time.sleep(1.0)
@@ -193,6 +196,149 @@ def fetch_gracenote(progress=None):
 
 
 GN_TRIES = 3
+
+# Original air dates. Gracenote's grid doesn't send them; its show details (what tvlistings.gracenote.com shows
+# when a show is clicked) list every upcoming episode with one. Asked one show at a time, when a listing is looked at.
+GN_OVERVIEW = "https://tvlistings.gracenote.com/api/program/overviewDetails"
+AIRDATE_KEEP = 90 * 86400       # an episode's date, once known
+AIRDATE_RETRY = 12 * 3600       # a show asked for recently isn't asked again before this
+AIRDATE_FAIL_RETRY = 15 * 60    # ... or, when Gracenote didn't answer, before this
+AIRDATE_TIMEOUT = 15            # seconds for a request from the background fill
+_inflight, _inflight_lock = {}, threading.Lock()     # series id -> Event, set when its request is done
+
+
+def airdate(channel_key, start, timeout=AIRDATE_TIMEOUT):
+    """When the listing on `channel_key` at `start` first aired, 'YYYY-MM-DD', or '' if that isn't known.
+    May ask Gracenote (up to `timeout` seconds), so call it from a worker thread."""
+    m = db.one("SELECT stop, tms_id, series_id, aired FROM program_meta WHERE channel=? AND start=?",
+               (channel_key, start))
+    if not m:
+        return ""
+    if m["aired"] or not m["tms_id"].startswith("EP"):     # only episodes: a movie has its year, sport is live
+        return m["aired"] or ""
+    r = db.one("SELECT aired FROM airdates WHERE tms_id=?", (m["tms_id"],))
+    # Gracenote turned off, or a listing that has ended (catch-up): Gracenote lists only upcoming airings,
+    # so only what's already known
+    if r or not m["series_id"] or m["stop"] <= time.time() or not gracenote_ready():
+        return r["aired"] if r else ""
+    _ask_series(m["series_id"], timeout)
+    r = db.one("SELECT aired FROM airdates WHERE tms_id=?", (m["tms_id"],))
+    return r["aired"] if r else ""
+
+
+def _ask_series(series_id, timeout=AIRDATE_TIMEOUT):
+    """Ask Gracenote about a show unless it was asked about recently. Each show is asked once at a time: a
+    second caller waits for the first one's answer, while other shows are asked at the same time.
+    True/False: asked, and whether Gracenote answered; None: not asked."""
+    with _inflight_lock:
+        ev = _inflight.get(series_id)
+        mine = ev is None
+        if mine:
+            ev = _inflight[series_id] = threading.Event()
+    if not mine:
+        ev.wait(timeout + 1)
+        return None
+    try:
+        s = db.one("SELECT fetched FROM airdate_series WHERE series_id=?", (series_id,))
+        if s and s["fetched"] >= time.time() - AIRDATE_RETRY:
+            return None
+        return _fetch_airdates(series_id, timeout)
+    finally:
+        with _inflight_lock:
+            _inflight.pop(series_id, None)
+        ev.set()
+
+
+def _overview_lineup():
+    """The lineup to list a show's airings for. Without it Gracenote answers for a default one (a show's
+    airings on one broadcast channel: 16 episodes of a sitcom TBS airs all day, none of TBS's)."""
+    g = config.get("gracenote") or {}
+    if not g.get("lineup_id"):
+        return {}
+    return {"lineupId": g["lineup_id"], "headendId": g.get("headend_id", ""), "countryCode": g.get("country", "USA"),
+            "postalCode": g.get("postal_code", ""), "device": g.get("device", "X"), "aid": "orbebb"}
+
+
+def _fetch_airdates(series_id, timeout=AIRDATE_TIMEOUT):
+    """Ask Gracenote for a show's upcoming episodes and keep their dates. False if it couldn't be asked."""
+    now = int(time.time())
+    found, ok = [], True
+    try:
+        with _client(timeout) as c:
+            r = c.post(GN_OVERVIEW, data={"programSeriesID": series_id, **_overview_lineup()},
+                       headers={"Referer": "https://tvlistings.gracenote.com/grid-affiliates.html?aid=orbebb"})
+            r.raise_for_status()
+            for ep in r.json().get("upcomingEpisodeTab") or []:
+                tid, day = (ep.get("tmsID") or "").upper(), (ep.get("originalAirDate") or "")[:10]
+                # the date as given: "2025-10-22T00:00Z" is a calendar day, not midnight UTC to move to local time
+                if tid and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                    found.append((tid, day, now))
+    except Exception as e:  # noqa: BLE001
+        log.info("Gracenote show details for %s failed: %s", series_id, e)
+        ok = False
+    # a failure is noted too, but as asked longer ago, so it's tried again after AIRDATE_FAIL_RETRY: Gracenote
+    # lists only upcoming airings, so waiting the full AIRDATE_RETRY could miss these episodes altogether
+    asked = now if ok else now - AIRDATE_RETRY + AIRDATE_FAIL_RETRY
+    with db.conn() as c:
+        c.executemany("INSERT OR REPLACE INTO airdates VALUES (?,?,?)", found)
+        c.execute("INSERT OR REPLACE INTO airdate_series VALUES (?,?)", (series_id, asked))
+    return ok
+
+
+# Gracenote lists only *upcoming* airings, so an episode already on can't be looked up: its date has to be
+# known before it starts. In the background, slowly, the shows with an episode in the next day whose date
+# isn't known yet. Dates are kept, and reruns come round again, so after the first pass there are few to ask.
+AIRDATE_AHEAD = 24 * 3600
+AIRDATE_EVERY = 30 * 60         # look for new ones this often (and straight after a guide refresh)
+AIRDATE_PACE = 1.5              # seconds between requests
+_fill = {"running": False, "last": 0}
+
+
+def airdate_series_due(now=None):
+    """Series ids to ask Gracenote about, soonest airing first: an episode (not a premiere, which needs no
+    date) on in the next AIRDATE_AHEAD whose date isn't known, of a show not asked about recently."""
+    now = int(now or time.time())
+    return [r["series_id"] for r in db.rows("""
+        SELECT m.series_id, MIN(m.start) soonest FROM program_meta m
+        JOIN programs p ON p.channel = m.channel AND p.start = m.start
+        LEFT JOIN airdates a ON a.tms_id = m.tms_id
+        LEFT JOIN airdate_series x ON x.series_id = m.series_id
+        WHERE m.tms_id LIKE 'EP%' AND m.series_id != '' AND p.is_new = 0 AND a.tms_id IS NULL
+          AND m.stop > ? AND m.start < ? AND (x.fetched IS NULL OR x.fetched < ?)
+        GROUP BY m.series_id ORDER BY soonest""", (now, now + AIRDATE_AHEAD, now - AIRDATE_RETRY))]
+
+
+def fill_airdates():
+    """One pass of the background fill (runs on its own thread; see airdate_tick)."""
+    fails = asked = 0
+    for sid in airdate_series_due():
+        ok = _ask_series(sid)
+        if ok is None:
+            continue                        # a screen asked for it meanwhile
+        asked += 1
+        fails = 0 if ok else fails + 1
+        if fails >= 3:
+            log.info("Original air dates: Gracenote isn't answering, trying again later")
+            break
+        time.sleep(AIRDATE_PACE)
+    if asked:
+        log.info("Original air dates: asked about %d shows", asked)
+
+
+def airdate_tick(now):
+    """Called from the housekeeping loop: start a background fill when one is due."""
+    if _fill["running"] or now - _fill["last"] < AIRDATE_EVERY or not gracenote_ready():
+        return
+    _fill.update(running=True, last=now)
+
+    def run():
+        try:
+            fill_airdates()
+        except Exception:  # noqa: BLE001
+            log.exception("original air dates")
+        finally:
+            _fill["running"] = False
+    threading.Thread(target=run, daemon=True).start()
 
 
 def _grid_block(c, g, t, i):
@@ -448,7 +594,7 @@ def _parse_open(f, ids, names, claimed, lo, hi, info=None):
                         ep, cats[0] if cats else "", rating.text if rating is not None else "",
                         icon.get("src") if icon is not None else "",
                         int(el.find("new") is not None), int(el.find("live") is not None),
-                        "|".join(cats) if len(cats) > 1 else ""))
+                        "|".join(cats) if len(cats) > 1 else "", ("", "", _xmltv_aired(el))))
             el.clear()
     if name_hits:
         with db.conn() as c:
@@ -463,24 +609,52 @@ def _txt(el, tag):
     return (e.text or "").strip() if e is not None else ""
 
 
+def _ymd(s):
+    """'YYYY-MM-DD' from the start of an XMLTV date ("20251022", "20251022000000 +0000"), '' if it isn't one."""
+    m = re.match(r"\s*(\d{4})(\d{2})(\d{2})", s or "")
+    if not m:
+        return ""
+    try:
+        return datetime(int(m[1]), int(m[2]), int(m[3])).strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
+
+
+def _xmltv_aired(el):
+    """An XMLTV programme's original air date: <previously-shown start=...>, else a full <date> (a year alone
+    is when it was made, not aired)."""
+    ps = el.find("previously-shown")
+    return (_ymd(ps.get("start")) if ps is not None else "") or _ymd(_txt(el, "date"))
+
+
 # ------------------------------------------------------------------ storage / queries
 def _store(rows, windows, channels=None):
     """Replace these channels' programs starting inside each (lo, hi) window (hi None = open-ended)."""
     rows = list(rows)
     # an XMLTV row has a 13th value, its categories ("" when it has one or none): kept in program_genres
     genres = [(r[0], r[1], r[2], r[12]) for r in rows if len(r) > 12 and r[12]]
+    # and a 14th, (Gracenote id, series id, original air date): kept in program_meta
+    metas = [(r[0], r[1], r[2], *r[13]) for r in rows if len(r) > 13 and any(r[13])]
     rows = [r[:12] for r in rows]
     chans = channels or sorted({r[0] for r in rows})
     by_ch = {}
     for r in rows:
         by_ch.setdefault(r[0], []).append(r)
     from . import catchup
-    by_gen = {}
+    by_gen, by_meta = {}, {}
     for g in genres:
         by_gen.setdefault(g[0], []).append(g)
+    for m in metas:
+        by_meta.setdefault(m[0], []).append(m)
+    now = int(time.time())
     with db.conn() as c:
         catchup.prune(c)                # ended shows: kept for the archive on channels with catch-up
-        c.execute("DELETE FROM program_genres WHERE stop < ?", (int(time.time()) - 6 * 3600,))
+        c.execute("DELETE FROM program_genres WHERE stop < ?", (now - 6 * 3600,))
+        # a listing's ids and date go with it, so a catch-up channel's archive keeps its "First aired"
+        c.execute("""DELETE FROM program_meta WHERE stop < ? AND NOT EXISTS (SELECT 1 FROM programs p
+                     WHERE p.channel = program_meta.channel AND p.start = program_meta.start)""", (now - 6 * 3600,))
+        c.execute("DELETE FROM airdates WHERE fetched < ?", (now - AIRDATE_KEEP,))
+        c.execute("DELETE FROM airdate_series WHERE fetched < ?", (now - AIRDATE_RETRY,))
     # a few channels at a time, each replaced whole in one transaction (so a channel's guide is never half
     # there), keeping every transaction short so other writers aren't left waiting out the lock
     group, size = [], 0
@@ -491,13 +665,14 @@ def _store(rows, windows, channels=None):
         with db.conn() as c:
             for g in group:
                 for lo, hi in windows:
-                    for t in ("programs", "program_genres"):
+                    for t in ("programs", "program_genres", "program_meta"):
                         if hi is None:
                             c.execute(f"DELETE FROM {t} WHERE channel=? AND start>=?", (g, lo))
                         else:
                             c.execute(f"DELETE FROM {t} WHERE channel=? AND start>=? AND start<?", (g, lo, hi))
                 c.executemany("INSERT OR REPLACE INTO programs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", by_ch.get(g, ()))
                 c.executemany("INSERT OR REPLACE INTO program_genres VALUES (?,?,?,?)", by_gen.get(g, ()))
+                c.executemany("INSERT OR REPLACE INTO program_meta VALUES (?,?,?,?,?,?)", by_meta.get(g, ()))
         group, size = [], 0
     # rows for a channel that wasn't listed in `channels` (shouldn't happen): stored as before
     listed = set(chans)
@@ -507,11 +682,14 @@ def _store(rows, windows, channels=None):
             c.executemany("INSERT OR REPLACE INTO programs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", extra)
             c.executemany("INSERT OR REPLACE INTO program_genres VALUES (?,?,?,?)",
                           [g for ch, gs in by_gen.items() if ch not in listed for g in gs])
+            c.executemany("INSERT OR REPLACE INTO program_meta VALUES (?,?,?,?,?,?)",
+                          [m for ch, ms in by_meta.items() if ch not in listed for m in ms])
 
 
 def refresh_all(progress=None):
     n1 = fetch_gracenote(lambda a, b: progress and progress("Local guide (Gracenote)", a, b))
     n2 = fetch_xmltv(lambda a, b: progress and progress("Online guides (XMLTV)", a, b))
+    _fill["last"] = 0                   # new listings: look for air dates to fetch at the next tick
     now = int(time.time())
     db.set_meta("epg_tried", now)
     # "Updated" means listings actually came in (or there is nothing set up to download).

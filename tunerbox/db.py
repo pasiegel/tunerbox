@@ -100,6 +100,29 @@ CREATE TABLE IF NOT EXISTS program_genres (
     PRIMARY KEY (channel, start)
 );
 CREATE INDEX IF NOT EXISTS ix_program_genres_stop ON program_genres(stop);
+-- More about a listing than programs holds: Gracenote's episode and series ids (to look up when the episode
+-- first aired) and, from an XMLTV guide, its original air date. Own table for the same reason as above.
+CREATE TABLE IF NOT EXISTS program_meta (
+    channel TEXT NOT NULL,
+    start INTEGER NOT NULL,
+    stop INTEGER NOT NULL,
+    tms_id TEXT DEFAULT '',        -- Gracenote program id, upper case (EP..., SH..., MV...)
+    series_id TEXT DEFAULT '',
+    aired TEXT DEFAULT '',         -- original air date YYYY-MM-DD ('' = not known)
+    PRIMARY KEY (channel, start)
+);
+CREATE INDEX IF NOT EXISTS ix_program_meta_stop ON program_meta(stop);
+-- Original air dates from Gracenote's show details, by episode id (they don't change, so kept across refreshes)
+CREATE TABLE IF NOT EXISTS airdates (
+    tms_id TEXT PRIMARY KEY,
+    aired TEXT NOT NULL,
+    fetched INTEGER NOT NULL
+);
+-- When a show's details were last asked for, so one whose episode isn't listed isn't asked again at once
+CREATE TABLE IF NOT EXISTS airdate_series (
+    series_id TEXT PRIMARY KEY,
+    fetched INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS epg_names (
     norm TEXT NOT NULL,            -- normalized XMLTV display-name
     channel TEXT NOT NULL,
