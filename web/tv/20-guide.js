@@ -271,6 +271,34 @@ const G = {
     const cuNote = !cu ? "" : p.stop <= n0 ? "   ·   ↺ OK to watch (catch-up)" : "   ·   ↺ OK › Start over";
     $("gi-meta").textContent = `${fmtDay(p.start)}  ${fmtTime(p.start)} – ${fmtTime(p.stop)}   ·   ${ch.number} ${ch.label || ch.name}` + (p.category ? `   ·   ${p.category}` : "") + cuNote;
     $("gi-desc").textContent = p.descr || "";
+    this.airdate(ch, p);
+  },
+  // "First aired …" on the episode line. Asked for after a moment (the server may have to ask Gracenote), and
+  // only shown if the same show is still selected when the answer comes.
+  airdates: new Map(),
+  airdate(ch, p) {
+    clearTimeout(this.airT);
+    const key = `${ch.number}:${p.start}`;
+    const show = (aired) => {
+      const cur = this.selected();
+      if (!aired || this.filterFocus || !cur || cur.start !== p.start || this.ch(this.row).number !== ch.number) return;
+      const [y, m, d] = aired.split("-").map(Number);
+      const day = new Date(y, m - 1, d);              // a calendar day: not moved by the time zone
+      const s = new Date(p.start * 1000);
+      if (day.toDateString() === s.toDateString()) return;    // a premiere: NEW already says so
+      const first = "First aired " + day.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+      if ($("gi-sub").textContent.includes(first)) return;    // a redraw while it was being asked for
+      $("gi-sub").textContent = [$("gi-sub").textContent, first].filter(Boolean).join("  ·  ");
+    };
+    if (this.airdates.has(key)) { show(this.airdates.get(key)); return; }
+    this.airT = setTimeout(async () => {
+      let aired = "";
+      try { aired = (await api(`/api/airdate/${ch.number}/${p.start}`)).aired || ""; } catch (e) { return; }
+      if (this.airdates.size > 2000) this.airdates.clear();
+      // only dates are kept: "not known" may change once the server's background fill gets to the show
+      if (aired) this.airdates.set(key, aired);
+      show(aired);
+    }, 400);
   },
   move(dr) {
     const n = this.list.length;

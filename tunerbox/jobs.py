@@ -292,6 +292,7 @@ def housekeeping():
             fightdb.tick(now)          # wrestling and fight cards (TheSportsDB), in its own thread
             sources.hdhr_tick(now)     # antenna tuners: one with a new address is found (its own thread)
             sports.warm(now)           # the Sports screen's game matching, ready before it's opened
+            epg.airdate_tick(now)      # original air dates, fetched before the shows start (its own thread)
             # local channels: keep two days of listings ahead
             if now - int(db.get_meta("media_epg", 0) or 0) > 3600:
                 media.write_epg()

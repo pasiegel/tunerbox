@@ -167,6 +167,15 @@ async def api_art(number: int, start: int):
     return RedirectResponse(url, status_code=302)
 
 
+@app.get("/api/airdate/{number}/{start}")
+def api_airdate(number: int, start: int):
+    """When the show on channel `number` at `start` first aired: {"aired": "YYYY-MM-DD"}, "" if not known.
+    A new endpoint (no pasiegel release up to v1.10.1 has it): a screen that gets a 404 just shows no date.
+    A short timeout: a screen is waiting, and while Gracenote is slow each request holds a worker thread."""
+    c = guide.channel(number)
+    return {"aired": epg.airdate(c["epg"], start, timeout=5) if c and c["epg"] else ""}
+
+
 @app.get("/api/guide/genre")
 def api_guide_genre(genre: str, start: int, stop: int):
     """Channel numbers with a show of that genre (movies, sports, news, kids) on in [start, stop)."""
