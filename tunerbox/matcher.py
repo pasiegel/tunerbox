@@ -270,7 +270,7 @@ def feed_order():
 
 
 # Bump when the matching rules change, so a refresh re-matches instead of keeping the old result.
-_MATCH_VERSION = "2"   # 2: ties go to the first playlist
+_MATCH_VERSION = "3"   # 2: ties go to the first playlist; 3: every 100+ score counts as a tie
 
 
 def _fingerprint(streams, lineup, existing, removed, order=None):
@@ -292,6 +292,15 @@ def _fingerprint(streams, lineup, existing, removed, order=None):
 
 
 # ------------------------------------------------------------------ main pass
+def _ranker(streams):
+    """Sort key for (score, stream index): best first, with every score of 100+ equal (they show as 100), then
+    the first playlist, then the higher raw score (the bonuses still pick within one playlist), then list order."""
+    pos, plist = {}, []
+    for s in streams:                       # streams come in playlist order
+        plist.append(pos.setdefault(s["source_id"], len(pos)))
+    return lambda p: (-min(p[0], 100), plist[p[1]], -p[0], p[1])
+
+
 def match_all(progress=None, force=True):
     """Map playlist streams to the lineup, then renumber the extras. With force=False the fuzzy pass is
     skipped when nothing it reads has changed since the last run (the extras are still rebuilt)."""
@@ -327,6 +336,7 @@ def match_all(progress=None, force=True):
         norm_idx[s["norm"]].append(i)
 
     infos = {ch["number"]: lineup_info(ch) for ch in lineup}
+    rank = _ranker(streams)
     queries = sorted({n for inf in infos.values() for n in inf["names"]})
     qpos = {q: i for i, q in enumerate(queries)}
 
@@ -381,10 +391,10 @@ def match_all(progress=None, force=True):
             for si in call_idx.get(inf["call"], []):
                 cands[si] = max(cands.get(si, 0), 99)
             reason = "callsign"
-        # best score first; on a tie the earlier stream wins, i.e. the first playlist (streams are in
-        # playlist order), not the last one
-        scored = sorted(((adjust(sc, inf, streams[si]), si) for si, sc in cands.items()),
-                        key=lambda p: (-p[0], p[1]))
+        # best score first; on a tie the first playlist wins, not the last. Every score of 100 or more
+        # counts as a tie, so the bonuses (checked OK, tvg-id, HD) can't put a lower playlist's perfect
+        # match ahead of a higher one's; they still pick between feeds on the same playlist
+        scored = sorted(((adjust(sc, inf, streams[si]), si) for si, sc in cands.items()), key=rank)
         good = [(sc, si) for sc, si in scored if sc >= threshold]
         if not good and inf["network"] and config.get("network_fallback", True) and inf["call"] and inf["call"][1] == 1:
             for suf in NET_SUFFIX:
@@ -392,7 +402,7 @@ def match_all(progress=None, force=True):
                     sc = adjust(80, inf, streams[si])
                     if sc >= 60:
                         good.append((sc, si))
-            good.sort(key=lambda p: (-p[0], p[1]))
+            good.sort(key=rank)
             reason = f"{inf['network'].upper()} network feed"
         # distinct URLs only
         picked, urls, skip = [], set(), removed.get(num, ())

@@ -194,3 +194,33 @@ def test_a_new_playlist_goes_after_reordered_ones(monkeypatch):
     sources.set_order(sids[::-1])
     new = sources.add_source("fourth", "m3u", "http://fourth/list.m3u")
     assert [s["id"] for s in TestClient(api.app).get("/api/sources").json()] == sids[::-1] + [new]
+
+
+def _two_playlists(monkeypatch, first, second):
+    """Playlist "first" above "second", each with the given feeds (name, status) for channel 202."""
+    db.run("INSERT INTO lineup(number, name) VALUES (?,?)", (202, "Cable News Network"))
+    sids = []
+    for n, feeds in (("first", first), ("second", second)):
+        sid = sources.add_source(n, "m3u", f"http://{n}/list.m3u")
+        entries = [{"name": name, "url": f"http://{n}/{i}", "tvg_id": "", "logo": "", "grp": "News"}
+                   for i, (name, _) in enumerate(feeds)]
+        monkeypatch.setattr(sources, "fetch_m3u", lambda src, e=entries: (e, ""))
+        sources.refresh_source(db.one("SELECT * FROM sources WHERE id=?", (sid,)))
+        for i, (_, status) in enumerate(feeds):
+            db.run("UPDATE streams SET status=? WHERE source_id=? AND url=?", (status, sid, f"http://{n}/{i}"))
+        sids.append(sid)
+    matcher.match_all()
+    return sids
+
+
+def test_a_checked_feed_on_a_lower_playlist_doesnt_beat_a_perfect_match_on_a_higher_one(monkeypatch):
+    """Both match perfectly (both show 100): the lower playlist's extra bonuses (checked OK, HD in the name)
+    used to push it past 100 and make it the main feed, ignoring the playlist order."""
+    sids = _two_playlists(monkeypatch, first=[("CNN", "")], second=[("CNN HD", "ok")])
+    assert _feed_playlists() == sids
+
+
+def test_bonuses_still_pick_between_feeds_on_the_same_playlist(monkeypatch):
+    sids = _two_playlists(monkeypatch, first=[("CNN", ""), ("CNN HD", "ok")], second=[("CNN", "")])
+    m = db.one("SELECT s.name, s.source_id FROM mappings m JOIN streams s ON s.key=m.stream_key WHERE number=202")
+    assert (m["name"], m["source_id"]) == ("CNN HD", sids[0])
