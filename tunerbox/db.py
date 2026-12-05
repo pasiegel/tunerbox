@@ -61,6 +61,12 @@ CREATE TABLE IF NOT EXISTS rejected_feeds (   -- feeds removed from a lineup cha
     stream_key TEXT NOT NULL,
     PRIMARY KEY (number, stream_key)
 );
+CREATE TABLE IF NOT EXISTS feed_scores (      -- how well each auto-matched feed matched its channel (0-100)
+    number INTEGER NOT NULL,
+    stream_key TEXT NOT NULL,
+    score INTEGER NOT NULL,
+    PRIMARY KEY (number, stream_key)
+);
 CREATE TABLE IF NOT EXISTS feed_order (       -- the main/backup order chosen in Setup: auto match keeps it
     number INTEGER NOT NULL,
     stream_key TEXT NOT NULL,

@@ -270,7 +270,8 @@ def feed_order():
 
 
 # Bump when the matching rules change, so a refresh re-matches instead of keeping the old result.
-_MATCH_VERSION = "3"   # 2: ties go to the first playlist; 3: every 100+ score counts as a tie
+_MATCH_VERSION = "4"   # 2: ties go to the first playlist; 3: every 100+ score counts as a tie;
+                       # 4: each feed's score kept (feed_scores)
 
 
 def _fingerprint(streams, lineup, existing, removed, order=None):
@@ -336,7 +337,7 @@ def match_all(progress=None, force=True):
         norm_idx[s["norm"]].append(i)
 
     infos = {ch["number"]: lineup_info(ch) for ch in lineup}
-    rank = _ranker(streams)
+    best_first = _ranker(streams)
     queries = sorted({n for inf in infos.values() for n in inf["names"]})
     qpos = {q: i for i, q in enumerate(queries)}
 
@@ -394,7 +395,7 @@ def match_all(progress=None, force=True):
         # best score first; on a tie the first playlist wins, not the last. Every score of 100 or more
         # counts as a tie, so the bonuses (checked OK, tvg-id, HD) can't put a lower playlist's perfect
         # match ahead of a higher one's; they still pick between feeds on the same playlist
-        scored = sorted(((adjust(sc, inf, streams[si]), si) for si, sc in cands.items()), key=rank)
+        scored = sorted(((adjust(sc, inf, streams[si]), si) for si, sc in cands.items()), key=best_first)
         good = [(sc, si) for sc, si in scored if sc >= threshold]
         if not good and inf["network"] and config.get("network_fallback", True) and inf["call"] and inf["call"][1] == 1:
             for suf in NET_SUFFIX:
@@ -402,7 +403,7 @@ def match_all(progress=None, force=True):
                     sc = adjust(80, inf, streams[si])
                     if sc >= 60:
                         good.append((sc, si))
-            good.sort(key=rank)
+            good.sort(key=best_first)
             reason = f"{inf['network'].upper()} network feed"
         # distinct URLs only
         picked, urls, skip = [], set(), removed.get(num, ())
@@ -422,6 +423,7 @@ def match_all(progress=None, force=True):
     with db.conn() as c:
         for num, (picked, reason) in results.items():
             m = existing.get(num)
+            c.execute("DELETE FROM feed_scores WHERE number=?", (num,))
             if m and m["mode"] in ("manual", "none"):
                 if m["mode"] == "manual" and m["stream_key"] not in by_key:
                     pass  # keep the manual pick even if the source is temporarily gone
@@ -432,6 +434,8 @@ def match_all(progress=None, force=True):
                 c.execute("""INSERT OR REPLACE INTO mappings(number, stream_key, alt_keys, mode, score, reason)
                              VALUES (?,?,?,?,?,?)""",
                           (num, key, json.dumps(alts), "auto", min(100, picked[0][0]), reason))
+                c.executemany("INSERT INTO feed_scores(number, stream_key, score) VALUES (?,?,?)",
+                              [(num, streams[si]["key"], min(100, sc)) for sc, si in picked])
             else:
                 c.execute("DELETE FROM mappings WHERE number=? AND mode='auto'", (num,))
     mapped = sum(1 for p, _ in results.values() if p)
