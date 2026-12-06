@@ -194,3 +194,66 @@ def test_a_new_playlist_goes_after_reordered_ones(monkeypatch):
     sources.set_order(sids[::-1])
     new = sources.add_source("fourth", "m3u", "http://fourth/list.m3u")
     assert [s["id"] for s in TestClient(api.app).get("/api/sources").json()] == sids[::-1] + [new]
+
+
+def _two_playlists(monkeypatch, first, second):
+    """Playlist "first" above "second", each with the given feeds (name, status) for channel 202."""
+    db.run("INSERT INTO lineup(number, name) VALUES (?,?)", (202, "Cable News Network"))
+    sids = []
+    for n, feeds in (("first", first), ("second", second)):
+        sid = sources.add_source(n, "m3u", f"http://{n}/list.m3u")
+        entries = [{"name": name, "url": f"http://{n}/{i}", "tvg_id": "", "logo": "", "grp": "News"}
+                   for i, (name, _) in enumerate(feeds)]
+        monkeypatch.setattr(sources, "fetch_m3u", lambda src, e=entries: (e, ""))
+        sources.refresh_source(db.one("SELECT * FROM sources WHERE id=?", (sid,)))
+        for i, (_, status) in enumerate(feeds):
+            db.run("UPDATE streams SET status=? WHERE source_id=? AND url=?", (status, sid, f"http://{n}/{i}"))
+        sids.append(sid)
+    matcher.match_all()
+    return sids
+
+
+def test_a_checked_feed_on_a_lower_playlist_doesnt_beat_a_perfect_match_on_a_higher_one(monkeypatch):
+    """Both match perfectly (both show 100): the lower playlist's extra bonuses (checked OK, HD in the name)
+    used to push it past 100 and make it the main feed, ignoring the playlist order."""
+    sids = _two_playlists(monkeypatch, first=[("CNN", "")], second=[("CNN HD", "ok")])
+    assert _feed_playlists() == sids
+
+
+def test_bonuses_still_pick_between_feeds_on_the_same_playlist(monkeypatch):
+    sids = _two_playlists(monkeypatch, first=[("CNN", ""), ("CNN HD", "ok")], second=[("CNN", "")])
+    m = db.one("SELECT s.name, s.source_id FROM mappings m JOIN streams s ON s.key=m.stream_key WHERE number=202")
+    assert (m["name"], m["source_id"]) == ("CNN HD", sids[0])
+
+
+def test_a_chosen_feed_order_doesnt_break_matching_the_channels_after_it(monkeypatch):
+    """Matching crashed ('dict' object is not callable) on the first channel after one with a feed order
+    chosen in Setup."""
+    db.run("INSERT INTO lineup(number, name) VALUES (?,?)", (300, "Fox News Channel"))
+    c = _setup(monkeypatch)
+    fox = sources.add_source("fox", "m3u", "http://fox/list.m3u")
+    monkeypatch.setattr(sources, "fetch_m3u", lambda src: ([{"name": n, "url": f"http://fox/{i}", "tvg_id": "",
+                                                             "logo": "", "grp": "News"}
+                                                            for i, n in enumerate(["Fox News Channel", "Fox News Channel HD"])], ""))
+    sources.refresh_source(db.one("SELECT * FROM sources WHERE id=?", (fox,)))
+    shown = [f["key"] for f in _ch(c)["feeds"]]
+    assert c.post("/api/mapping/feed-order", json={"number": 202, "keys": shown[::-1]}).json()["ok"]
+    matcher.match_all()
+    assert [f["key"] for f in _ch(c)["feeds"]] == shown[::-1]
+    m = db.one("SELECT stream_key, alt_keys FROM mappings WHERE number=300")
+    assert m and len(json.loads(m["alt_keys"])) == 1                  # both Fox News feeds matched, no crash
+
+
+def test_each_feed_shows_how_well_it_matched(monkeypatch):
+    """Setup › Channel lineup › Feeds: every feed's match score, not only the main one's."""
+    c = _setup(monkeypatch)
+    feeds = _ch(c)["feeds"]
+    assert len(feeds) == 3 and all(isinstance(f["score"], int) and 0 < f["score"] <= 100 for f in feeds)
+    assert feeds[0]["score"] == _ch(c)["score"]                         # the main feed's is the channel's
+    shown = [f["key"] for f in feeds]
+    assert c.post("/api/mapping/feed-order", json={"number": 202, "keys": shown[::-1]}).json()["ok"]
+    assert {f["key"]: f["score"] for f in _ch(c)["feeds"]} == {f["key"]: f["score"] for f in feeds}  # go with the feed
+    manual = c.post("/api/mapping", json={"number": 202, "stream_key": shown[0], "mode": "manual"}).json()
+    assert manual["ok"]
+    matcher.match_all()
+    assert [f["score"] for f in _ch(c)["feeds"]] == [None]              # picked by hand: no match score

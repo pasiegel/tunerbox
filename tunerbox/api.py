@@ -542,12 +542,15 @@ def api_lineup():
            FROM streams s JOIN sources src ON src.id=s.source_id WHERE src.enabled=1""")}   # as the TV sees them
     removed = matcher.rejected()
     ordered = matcher.feed_order()
+    scores = {(r["number"], r["stream_key"]): r["score"] for r in db.rows("SELECT * FROM feed_scores")}
     out = []
     for ch in lineup.all_channels():
         m = maps.get(ch["number"]) or {}
         s = streams.get(m.get("stream_key"))
         alts = json.loads(m.get("alt_keys") or "[]")
-        feeds = [streams[k] for k in [m.get("stream_key")] + alts if k in streams]   # main first, then backups
+        # main first, then backups, each with how well it matched (None: not known, e.g. picked by hand)
+        feeds = [{**streams[k], "score": scores.get((ch["number"], k))}
+                 for k in [m.get("stream_key")] + alts if k in streams]
         out.append({**ch, "mode": m.get("mode", ""), "score": m.get("score", 0), "reason": m.get("reason", ""),
                     "stream": s, "alts": len(alts), "feeds": feeds, "removed": len(removed.get(ch["number"], ())),
                     "ordered": bool(ordered.get(ch["number"]))})

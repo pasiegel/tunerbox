@@ -81,6 +81,7 @@ table.grid { width: 100%; border-collapse: collapse; }
 .fd-list .nm { flex: 1; min-width: 0; }
 .fd-list .meta { color: var(--dim); font-size: 12px; }
 .fd-role { width: 64px; flex: none; font-size: 12px; color: var(--dim); }
+.fd-score { width: 44px; flex: none; text-align: center; }   /* match score, same slot on every row */
 .fd-move { display: inline-flex; gap: 2px; flex: none; }
 .fd-move .mv, .fd-move .mv-gap { width: 28px; height: 24px; flex: none; }
 .fd-move .mv { padding: 0; display: inline-flex; align-items: center; justify-content: center; }

@@ -214,7 +214,8 @@ function moveBtns(i, last) {
 function feedRows(c) {
   const canRemove = c.mode === "auto", canOrder = canRemove && c.feeds.length > 1, last = c.feeds.length - 1;
   const items = c.feeds.map((s, i) => `<li data-k="${esc(s.key)}" data-nm="${esc(feedName(s))}" data-i="${i}">
-      <span class="fd-role">${i ? `Backup ${i}` : "Main"}</span><span class="dot ${s.status}" title="${s.status}"></span>
+      <span class="fd-role">${i ? `Backup ${i}` : "Main"}</span>
+      <span class="fd-score">${s.score != null ? `<span class="tag ${s.score < 92 ? "weak" : "auto"}" title="How closely this feed matched the channel">${s.score}%</span>` : ""}</span><span class="dot ${s.status}" title="${s.status}"></span>
       <div class="nm"><div>${esc(feedName(s))}</div><div class="meta">${esc(s.source_name)}${s.grp ? " · " + esc(s.grp) : ""}${s.tvg_id ? " · " + esc(s.tvg_id) : ""}</div></div>
       ${canOrder && i ? `${moveBtns(i, last)}
         <button class="btn small" data-a="fmain" title="Play this feed first">Make main</button>` : ""}

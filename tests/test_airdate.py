@@ -31,8 +31,8 @@ def test_xmltv_air_dates_are_kept():
     assert len(db.one("SELECT * FROM programs LIMIT 1")) == 12
 
 
-def _gn_store(t0, tms="ep051233000054", series="SH05123300"):
-    row = ("gn:2", t0, t0 + 1800, "Show", "Ep", "", "S03E08", "", "", "", 0, 0, "", (tms.upper(), series, ""))
+def _gn_store(t0, tms="ep051233000054", series="SH05123300", length=1800):
+    row = ("gn:2", t0, t0 + length, "Show", "Ep", "", "S03E08", "", "", "", 0, 0, "", (tms.upper(), series, ""))
     epg._store([row], [(t0, None)])
 
 
@@ -212,10 +212,10 @@ def test_show_details_are_asked_for_the_picked_lineup(monkeypatch):
 
 def test_a_failed_request_is_tried_again_soon(monkeypatch):
     """Gracenote lists only upcoming airings: after a timeout, waiting the full AIRDATE_RETRY could miss them."""
-    # the next half hour's show: still on after the clock moves AIRDATE_FAIL_RETRY on (this half hour's
-    # could have ended by then, whenever in the half hour the test runs, and an ended show isn't looked up)
-    t0 = int(epg.time.time()) // 1800 * 1800 + 1800
-    _gn_store(t0)
+    t0 = int(epg.time.time()) // 1800 * 1800
+    # still on after the clock moves on below, whenever in the half-hour this runs (only listings not over
+    # yet are asked about): a half-hour one has ended by then in the last 16 minutes of each half-hour
+    _gn_store(t0, length=3600)
     calls = []
     _fake_overview(monkeypatch, TimeoutError("timed out"), calls)
     assert epg.airdate("gn:2", t0) == ""

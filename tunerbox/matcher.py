@@ -270,7 +270,8 @@ def feed_order():
 
 
 # Bump when the matching rules change, so a refresh re-matches instead of keeping the old result.
-_MATCH_VERSION = "2"   # 2: ties go to the first playlist
+_MATCH_VERSION = "4"   # 2: ties go to the first playlist; 3: every 100+ score counts as a tie;
+                       # 4: each feed's score kept (feed_scores)
 
 
 def _fingerprint(streams, lineup, existing, removed, order=None):
@@ -292,6 +293,15 @@ def _fingerprint(streams, lineup, existing, removed, order=None):
 
 
 # ------------------------------------------------------------------ main pass
+def _ranker(streams):
+    """Sort key for (score, stream index): best first, with every score of 100+ equal (they show as 100), then
+    the first playlist, then the higher raw score (the bonuses still pick within one playlist), then list order."""
+    pos, plist = {}, []
+    for s in streams:                       # streams come in playlist order
+        plist.append(pos.setdefault(s["source_id"], len(pos)))
+    return lambda p: (-min(p[0], 100), plist[p[1]], -p[0], p[1])
+
+
 def match_all(progress=None, force=True):
     """Map playlist streams to the lineup, then renumber the extras. With force=False the fuzzy pass is
     skipped when nothing it reads has changed since the last run (the extras are still rebuilt)."""
@@ -327,6 +337,7 @@ def match_all(progress=None, force=True):
         norm_idx[s["norm"]].append(i)
 
     infos = {ch["number"]: lineup_info(ch) for ch in lineup}
+    best_first = _ranker(streams)
     queries = sorted({n for inf in infos.values() for n in inf["names"]})
     qpos = {q: i for i, q in enumerate(queries)}
 
@@ -381,10 +392,10 @@ def match_all(progress=None, force=True):
             for si in call_idx.get(inf["call"], []):
                 cands[si] = max(cands.get(si, 0), 99)
             reason = "callsign"
-        # best score first; on a tie the earlier stream wins, i.e. the first playlist (streams are in
-        # playlist order), not the last one
-        scored = sorted(((adjust(sc, inf, streams[si]), si) for si, sc in cands.items()),
-                        key=lambda p: (-p[0], p[1]))
+        # best score first; on a tie the first playlist wins, not the last. Every score of 100 or more
+        # counts as a tie, so the bonuses (checked OK, tvg-id, HD) can't put a lower playlist's perfect
+        # match ahead of a higher one's; they still pick between feeds on the same playlist
+        scored = sorted(((adjust(sc, inf, streams[si]), si) for si, sc in cands.items()), key=best_first)
         good = [(sc, si) for sc, si in scored if sc >= threshold]
         if not good and inf["network"] and config.get("network_fallback", True) and inf["call"] and inf["call"][1] == 1:
             for suf in NET_SUFFIX:
@@ -392,7 +403,7 @@ def match_all(progress=None, force=True):
                     sc = adjust(80, inf, streams[si])
                     if sc >= 60:
                         good.append((sc, si))
-            good.sort(key=lambda p: (-p[0], p[1]))
+            good.sort(key=best_first)
             reason = f"{inf['network'].upper()} network feed"
         # distinct URLs only
         picked, urls, skip = [], set(), removed.get(num, ())
@@ -412,6 +423,7 @@ def match_all(progress=None, force=True):
     with db.conn() as c:
         for num, (picked, reason) in results.items():
             m = existing.get(num)
+            c.execute("DELETE FROM feed_scores WHERE number=?", (num,))
             if m and m["mode"] in ("manual", "none"):
                 if m["mode"] == "manual" and m["stream_key"] not in by_key:
                     pass  # keep the manual pick even if the source is temporarily gone
@@ -422,6 +434,8 @@ def match_all(progress=None, force=True):
                 c.execute("""INSERT OR REPLACE INTO mappings(number, stream_key, alt_keys, mode, score, reason)
                              VALUES (?,?,?,?,?,?)""",
                           (num, key, json.dumps(alts), "auto", min(100, picked[0][0]), reason))
+                c.executemany("INSERT INTO feed_scores(number, stream_key, score) VALUES (?,?,?)",
+                              [(num, streams[si]["key"], min(100, sc)) for sc, si in picked])
             else:
                 c.execute("DELETE FROM mappings WHERE number=? AND mode='auto'", (num,))
     mapped = sum(1 for p, _ in results.values() if p)
