@@ -1078,3 +1078,32 @@ def test_for_program_endpoint(xtream, client, monkeypatch):
     assert "url" not in d["match"]                                          # never the provider's address
     assert client.get(f"/api/vod/for-program/5/{NOW + 5000}").json() == {"match": None, "slot": None}
     assert client.get(f"/api/vod/for-program/6/{NOW}").json() == {"match": None, "slot": None}
+
+
+def test_small_image_same_picture_from_several_threads(monkeypatch, tmp_path):
+    """Several requests for one picture at once (the guide shows a show's art in several rows) all get the file;
+    they used to share one temp name, so one renamed it away and the other failed with FileNotFoundError."""
+    import threading
+    monkeypatch.setattr(vod, "poster_dir", lambda: tmp_path)
+    gate = threading.Barrier(4)
+
+    def download(url):
+        gate.wait(timeout=5)            # all four past the "already made?" check before any writes
+        return b"x"
+    monkeypatch.setattr(vod, "_download", download)
+    monkeypatch.setattr(vod, "_shrink", lambda data, width: b"\xff\xd8jpeg")
+    got, errors = [], []
+
+    def fetch():
+        try:
+            got.append(vod.small_image("http://img/show.jpg", 300))
+        except Exception as e:          # noqa: BLE001
+            errors.append(e)
+    threads = [threading.Thread(target=fetch) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    assert len(got) == 4 and len(set(got)) == 1 and got[0].read_bytes() == b"\xff\xd8jpeg"
+    assert not list(tmp_path.glob("*.tmp"))

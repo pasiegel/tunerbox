@@ -49,6 +49,8 @@ function tsPlay(ch, alt, onFail, failed, again, badge) {
     played = true; S.retries = 0;
     if (pauseWhenUp) { tsUserPause(); tsShowBar(); }
   }, { once: true });
+  // MPEG-2 from an antenna tuner: Safari and hls.js play its sound with no picture and no error
+  noPictureFallback(key, mode, again, () => !!S.ts && S.ts.token === token && !!S.player && S.player.token === token);
   const start = () => {
     const pr = video.play();
     if (pr && pr.catch) pr.catch((e) => { if (e && e.name === "NotAllowedError" && S.ts && S.ts.token === token) showTapPlay(); });

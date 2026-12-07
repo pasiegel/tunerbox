@@ -1516,9 +1516,17 @@ def small_image(url, width=POSTER_W):
         if not small:
             return None
         folder.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_bytes(small)
-        tmp.replace(path)
+        # A temp name of its own: up to 4 threads can be fetching the same picture at once (the guide
+        # shows one show's art in several rows), and a shared name let one rename the other's file away.
+        tmp = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_bytes(small)
+            tmp.replace(path)
+        except OSError as e:
+            tmp.unlink(missing_ok=True)
+            if not path.exists():
+                log.debug("Poster %s: %s", url[:80], e)
+                return None
         _poster_made += 1
         if _poster_made % 200 == 0:
             _prune(folder)
