@@ -94,6 +94,23 @@ function watchDecode(p, go, el = video, mine = () => S.player === p) {
     if (bad >= DECODE_BAD) { clearInterval(t); console.warn(`dropping ${dropped}/${total} HEVC frames: converting`); go(); }
   }, 1000);
 }
+// Sound but no picture: a video codec the player can't decode and drops without an error (MPEG-2 from an
+// antenna tuner: mpegts.js, hls.js and Safari's own HLS player play the audio and skip the video). Once it
+// has played a few seconds with no picture size, the server converts it to H.264, as codecFallback does.
+// A radio-style channel has no picture either: it's converted once (no video, so nothing to do) and left alone.
+const NO_PICTURE_WAIT = 4000;
+function noPictureFallback(key, mode, redo, mine, el = video) {
+  if (mode) return;
+  el.addEventListener("playing", () => {
+    setTimeout(() => {
+      if (!mine() || el.videoWidth > 0 || el.paused || el.readyState < 3) return;
+      console.warn("playing with no picture: converting to H.264");
+      h264Keys.add(key);
+      toast("Converting the picture for this screen…", 3000);
+      redo();
+    }, NO_PICTURE_WAIT);
+  }, { once: true });
+}
 // Which HEVC kinds this screen couldn't keep up with, remembered in this browser for SLOW_HEVC_DAYS (then it gets
 // another chance, e.g. after a browser update): {"hvc1.2": when} where hvc1.2 = Main 10, hvc1.1 = Main.
 const SLOW_HEVC_DAYS = 30;
@@ -186,7 +203,7 @@ function play(ch, alt, onFail, again) {
   const once = () => !done && (done = true);
   onFail = () => { if (once()) stoppedFromSetup(badge).then((s) => { if (!s) failed(); }); };
   if (tsWanted() && !mvOn()) { tsPlay(ch, alt, onFail, failed, again, badge); return; }     // pausable (11-timeshift.js)
-  if (useHls()) { playHls(ch, alt, onFail); return; }
+  if (useHls()) { playHls(ch, alt, onFail, again); return; }
   if (!window.mpegts || !mpegts.getFeatureList().mseLivePlayback) {
     showStatic(ch.number, "Playback not supported", "This browser can't play live video"); return;
   }
@@ -198,6 +215,7 @@ function play(ch, alt, onFail, again) {
   S.player = p;
   p.attachMediaElement(video);
   const codecErr = codecFallback(p, key, mode, again);
+  noPictureFallback(key, mode, again, () => S.player === p);
   p.on(mpegts.Events.ERROR, (type, detail) => {
     if (S.player !== p) return;
     console.warn("player error", type, detail);
@@ -246,13 +264,16 @@ function useHls() {
   }
   return S.hls;
 }
-function playHls(ch, alt, onFail) {
+function playHls(ch, alt, onFail, again) {
   const token = {};
+  const key = ch.feed ? `f:${ch.feed}` : `${ch.number}:${alt}`;
+  const mode = h264Keys.has(key) ? "h264" : "";
   S.player = { destroy() {}, token };
   let played = false;
   video.onplaying = () => { played = true; S.retries = 0; };
   video.onerror = () => { if (S.player && S.player.token === token) onFail(); };
-  video.src = streamUrl(ch, alt, true);
+  if (again) noPictureFallback(key, mode, again, () => !!S.player && S.player.token === token);
+  video.src = streamUrl(ch, alt, true, mode);
   const pr = video.play();
   if (pr && pr.catch) pr.catch((e) => { if (e && e.name === "NotAllowedError" && S.player && S.player.token === token) showTapPlay(); });
   S.watchdog = setTimeout(() => { if (S.player && S.player.token === token && !played && video.readyState < 3) onFail(); }, 35000 + bufSecs() * 1000);
