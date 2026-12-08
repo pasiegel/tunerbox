@@ -215,7 +215,7 @@ Turn folders of videos into channels that play around the clock, like ErsatzTV o
 
 Tuning in joins whatever is "on", like real TV. Titles, seasons and episodes come from file names such as `Show - S01E02 - Title.mkv` or `Show.S01E02.Title.1080p.mkv`. Samples and trailers are skipped. Use **Re-read folders** after adding new files.
 
-Every file is converted to one common format while it plays (H.264 + AAC, with black bars as needed), so mixed libraries play smoothly from one file to the next. This uses some CPU on the PC; choose 720p under **Settings › Local channels picture size** for less. The PC running TunerBox needs access to the network share; if the share needs a password, open it once in File Explorer and tick "Remember my credentials".
+Every file is converted to one common format while it plays (H.264 + AAC, with black bars as needed), so files of different kinds play one after another without the player starting over. This uses some CPU on the PC; choose 720p under **Settings › Local channels picture size** for less. The PC running TunerBox needs access to the network share; if the share needs a password, open it once in File Explorer and tick "Remember my credentials".
 
 ## My Library (your own movies and TV shows in On Demand)
 Setup › **My Library** adds your own movie and TV folders to On Demand, next to your playlists' titles: same posters, resume, Continue Watching, My List and search.
@@ -362,7 +362,7 @@ While a game is on, press **X** (or Menu › **Game stats & live scores**) for i
 * **Roku:** **\*** opens the Menu: choose **Game stats & live scores** (also under **More** on the control bar).
 
 ## On Demand (movies and TV shows)
-Many playlists come with a library of movies and shows besides the live channels. TunerBox leaves it alone until you turn it on in Setup › **Playlists**, on the playlist's card: Until a playlist has it turned on, On Demand is left out of Home, the Menu, the key hints and the phone remote.
+Many playlists come with a library of movies and shows besides the live channels. TunerBox leaves it alone until you turn it on for a playlist, on its card in Setup › **Playlists**. Until then, On Demand is left out of Home, the Menu, the key hints and the phone remote.
 
 * **Xtream logins** have two switches, **On Demand: movies** and **On Demand: TV shows**. The lists are read when you turn one on and again at every full scan.
 * **Plain M3U playlists** have one switch: entries whose address is a video file (`.mp4`, `.mkv`…) become titles instead of channels. Names like `Show S02 E04` are grouped into a show with seasons.
@@ -383,14 +383,14 @@ Each release publishes the image `ghcr.io/pasiegel/tunerbox` for 64-bit PCs (amd
 | Tag | Use it for |
 |---|---|
 | `latest` | the newest release |
-| `1.5` | the newest 1.5.x release (bug fixes, no big changes) |
-| `1.5.0` | exactly that release, never changes |
+| `1.10` | the newest 1.10.x release (bug fixes, no big changes) |
+| `1.10.2` | exactly that release, never changes |
 
 **First install**
 
 ```sh
 docker pull ghcr.io/pasiegel/tunerbox:latest
-docker run -d --name tunerbox --restart unless-stopped -p 8642:8642   -v tunerbox-data:/data -e TZ=America/New_York ghcr.io/pasiegel/tunerbox:latest
+docker run -d --name tunerbox --restart unless-stopped -p 8642:8642 -v tunerbox-data:/data -e TZ=America/New_York ghcr.io/pasiegel/tunerbox:latest
 ```
 
 Or with Compose: copy `compose.yaml` from this repository into a folder, then run `docker compose up -d` there. Open `http://<host>:8642/setup` to add your playlists.
@@ -404,7 +404,7 @@ docker compose pull && docker compose up -d
 # docker run: pull, then remove and start the container again with the same options as before
 docker pull ghcr.io/pasiegel/tunerbox:latest
 docker stop tunerbox && docker rm tunerbox
-docker run -d --name tunerbox --restart unless-stopped -p 8642:8642   -v tunerbox-data:/data -e TZ=America/New_York ghcr.io/pasiegel/tunerbox:latest
+docker run -d --name tunerbox --restart unless-stopped -p 8642:8642 -v tunerbox-data:/data -e TZ=America/New_York ghcr.io/pasiegel/tunerbox:latest
 
 docker image prune -f        # optional: delete the old image
 ```
@@ -413,7 +413,7 @@ docker image prune -f        # optional: delete the old image
 * **Portainer:** open the container, **Recreate**, and tick **Re-pull image**.
 * **Watchtower** (`containrrr/watchtower`) can update it automatically if you already use it.
 * **Which version is running?** `docker image inspect ghcr.io/pasiegel/tunerbox:latest --format '{{index .Config.Labels "org.opencontainers.image.version"}}'`.
-* **Going back** to an older release: use its tag (for example `ghcr.io/pasiegel/tunerbox:1.4.7`) in place of `latest`. Back up the volume first: a newer version may have upgraded the database.
+* **Going back** to an older release: use its tag (for example `ghcr.io/pasiegel/tunerbox:1.9.1`) in place of `latest`. Back up the volume first: a newer version may have upgraded the database.
 
 To build the image yourself instead, use `build: .` in `compose.yaml` (or `docker build -t tunerbox .`).
 
@@ -469,7 +469,7 @@ TunerBox isn't in Community Applications, so add it by hand. It takes a few minu
 ## Security notes
 * TunerBox has no logins on your home network: anyone on the Wi-Fi can watch, and change setup until **Setup › Phones › lock** is on. On a Docker server that includes PC-only settings (ffmpeg, recordings folder, ports) and folders on the server. Pair your phone (and on a NAS, your PC's browser) and turn the lock on if others share your network.
 * It refuses changes that come from other websites (a page on another site making your browser send them) and only answers to IP addresses and local names, so another site can't point its own name at it (DNS rebinding). If you open TunerBox by another name, add it under **Settings › Advanced › Allowed host names** (or `TUNERBOX_ALLOWED_HOSTS`).
-* Playlist files and library folders on the TunerBox computer can only be added from this PC or a paired device (on a Docker server, also from the home network until locked); from anywhere else use web addresses and network shares. Exporting playlists (with their logins) needs this PC or a paired device too (on a Docker server, also the home network until locked). ffmpeg only takes stream protocols (http(s), udp/rtp/rtsp/rtmp/srt, files).
+* Playlist files and library folders on the TunerBox computer can only be added from this PC or a paired device, and the same goes for exporting playlists (with their logins). On a Docker server, any browser on the home network can do both until setup is locked. From anywhere else, use web addresses and network shares. ffmpeg only takes stream protocols (http(s), udp/rtp/rtsp/rtmp/srt, files).
 * Don't forward port 8642 to the internet or put it behind a reverse proxy: use a VPN (Tailscale, WireGuard) for watching away from home.
 * Passwords (playlists, NAS shares) and the TMDB key are stored in TunerBox's data folder as they are: keep that folder (the Docker volume) out of shared backups.
 
