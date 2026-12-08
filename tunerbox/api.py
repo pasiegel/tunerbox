@@ -1728,13 +1728,15 @@ def _base(request: Request):
 
 
 @app.get("/playlist.m3u")
-def out_m3u(request: Request):
+def out_m3u(request: Request, names: str = ""):
+    """names=plain: just the channel's name, without its number in front (Kodi shows tvg-chno on its own)."""
     base = _base(request)
+    plain = names == "plain"
     lines = [f'#EXTM3U x-tvg-url="{base}/epg.xml"']
     for c in guide.channels():
         lines.append(f'#EXTINF:-1 tvg-chno="{c["number"]}" tvg-id="ch{c["number"]}" tvg-name="{c["name"]}" '
                      f'tvg-logo="{c["logo"]}" group-title="{"Local Lineup" if c["kind"] == "lineup" else (c.get("group") or "Extra")}",'
-                     f'{c["number"]} {c["name"]}')
+                     f'{c["name"] if plain else str(c["number"]) + " " + c["name"]}')
         lines.append(f"{base}/api/stream/{c['number']}")
     return PlainTextResponse("\n".join(lines) + "\n", media_type="audio/x-mpegurl")
 
