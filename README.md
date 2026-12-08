@@ -3,7 +3,7 @@
 A personal IPTV "cable box": your local cable channel numbers and guide (pick your provider by ZIP or postal code in Setup), filled with feeds from your IPTV playlists. Inspired by MythTV's front end, Tunarr's channel mapping and IPTVnator's playlist handling.
 
 * **Setup wizard.** A new install walks you through it once: your area for the guide, a tuner or playlist, a My Library folder, recordings on or off and a phone remote. Every step can be skipped.
-* **Real channel numbers.** Your provider's lineup is the backbone: any US or Canadian cable, satellite or antenna lineup picked by ZIP/postal code (a sample cable lineup ships in `channels.csv`). Playlist channels are fuzzy-matched onto it.
+* **Real channel numbers.** Channels are numbered as on your provider's lineup: any US or Canadian cable, satellite or antenna lineup picked by ZIP/postal code (a sample cable lineup ships in `channels.csv`). Playlist channels are fuzzy-matched onto it.
 * **Local guide.** Listings come from Gracenote (the data behind zap2it and TV Guide) for your provider, so the guide matches your numbers. US and Canada.
 * **Everything else gets a number too.** Every working playlist channel that isn't on the lineup is numbered from 20000 up, with online XMLTV guides.
 * **Manual mapping.** A Tunarr-style picker lets you search every feed, preview it, and pin the one you want.
